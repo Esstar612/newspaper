@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import { Geist, Geist_Mono, Newsreader } from "next/font/google";
+import { Analytics } from "@vercel/analytics/next";
 import "./globals.css";
 import Header from "@/components/Header";
 import { THEME_INIT_SCRIPT } from "@/components/ThemeToggle";
@@ -56,6 +57,7 @@ export default function RootLayout({
         <body className="antialiased">
         <Header />
         {children}
+        <Analytics />
         </body>
         </html>
     );

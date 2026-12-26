@@ -108,6 +108,7 @@
 - **Vitest + React Testing Library + MSW** - Unit, component and route tests with no network access
 - **Playwright** - End-to-end flows on Chromium, Firefox and WebKit, at desktop and phone sizes
 - **GitHub Actions** - Type check, lint, unit tests and the Playwright matrix on every pull request
+- **Claude Code hooks and Claude review** - Lint, type check and related tests run as code is written; every pull request gets an AI review against the project rules
 - **Datadog** - Cron and Ask metrics, with monitors kept as code
 - **Vercel** - Deployment, hosting and cron jobs
 
@@ -344,6 +345,16 @@ npx tsc --noEmit       # type check
 npm run lint           # eslint
 npx playwright test    # end to end (needs a local MongoDB; see playwright.config.ts)
 ```
+
+## 🔁 Review workflow
+
+Review is automatic at three points:
+
+1. **While Claude Code writes code**, the project hooks in `.claude/settings.json` lint each edited file and flag new em dashes, block edits to `.env` files and keys, and type check and run the tests related to the changed files before a turn ends.
+2. **Before a commit**, `scripts/review.sh` gets a second opinion from a non-Claude model against CLAUDE.md and the approved plan.
+3. **On every pull request**, `.github/workflows/claude-review.yml` runs [`anthropics/claude-code-action`](https://github.com/anthropics/claude-code-action) with the same checklist: correctness, CLAUDE.md rules, test quality, TypeScript, missing tests and drift from the plan in `docs/plans/`. Findings arrive as inline comments plus one summary comment, and each new push is reviewed again. Draft PRs are skipped until they are marked ready.
+
+The PR review needs an `ANTHROPIC_API_KEY` repository secret and the [Claude GitHub app](https://github.com/apps/claude) installed on the repository.
 
 ## 📏 Measured, not guessed
 

@@ -6,7 +6,12 @@ import { QUERY_SHAPE, loadMonitors, syncMonitors } from "@/scripts/datadog-monit
 
 const BASE = "https://api.datadoghq.com/api/v1/monitor";
 const FILE = new URL("../../datadog/monitors.json", import.meta.url);
-const raw = JSON.parse(readFileSync(FILE, "utf8")) as Array<{ name: string; query: string; message: string }>;
+const raw = JSON.parse(readFileSync(FILE, "utf8")) as Array<{
+    name: string;
+    query: string;
+    message: string;
+    options: Record<string, unknown>;
+}>;
 
 type Call = { method: string; url: URL; auth: string | null; body?: Record<string, unknown> };
 let calls: Call[] = [];
@@ -62,6 +67,18 @@ describe("monitor definitions", () => {
         for (const job of crons) {
             expect(raw.some((m) => m.query.includes(`job:${job}}`) && m.query.endsWith("< 1"))).toBe(true);
         }
+    });
+
+    it("evaluates a missing run as zero, so a job that never reports still alerts", () => {
+        const missingRun = raw.filter((m) => m.query.endsWith(".as_count() < 1"));
+        expect(missingRun.length).toBeGreaterThan(0);
+        for (const m of missingRun) expect(m.options.on_missing_data).toBe("default");
+    });
+
+    it("alerts on an archive that failed, ran partly or is off", () => {
+        expect(raw.map((m) => m.query)).toContain(
+            "sum(last_25h):sum:newspaper.cleanup.archive.run{env:production,!status:ok} by {status}.as_count() > 0"
+        );
     });
 
     it("caps the paid path of /api/ask at 200 a day without excluding answers", () => {

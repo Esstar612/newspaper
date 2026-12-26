@@ -62,6 +62,8 @@ let posted: Series[][] = [];
 let errors: ReturnType<typeof vi.spyOn>;
 
 const runTags = () => posted.flat().filter((s) => s.metric === "newspaper.cron.run").map((s) => s.tags);
+const archiveTags = () =>
+    posted.flat().filter((s) => s.metric === "newspaper.cleanup.archive.run").map((s) => s.tags);
 const gauge = (metric: string, tag?: string) =>
     posted.flat().find((s) => s.metric === metric && (!tag || s.tags.includes(tag)))?.points[0].value;
 
@@ -219,6 +221,7 @@ describe("cleanup-old-news", () => {
         expect(runTags()).toEqual([["env:production", "job:cleanup-old-news", "status:success"]]);
         expect(gauge("newspaper.cleanup.deleted")).toBe(20);
         expect(gauge("newspaper.articles.total")).toBe(380);
+        expect(archiveTags()).toEqual([["env:production", "status:off"]]);
     });
 
     it("counts the expired articles before planning, then deletes the oldest ones it planned", async () => {
@@ -308,6 +311,7 @@ describe("cleanup-old-news", () => {
         expect(runTags()).toEqual([["env:production", "job:cleanup-old-news", "status:skipped"]]);
         expect(gauge("newspaper.articles.total")).toBe(100);
         expect(gauge("newspaper.cleanup.deleted")).toBeUndefined();
+        expect(archiveTags()).toEqual([["env:production", "status:off"]]);
     });
 
     it("reports a failure when the database is down", async () => {
@@ -315,6 +319,7 @@ describe("cleanup-old-news", () => {
         const res = await cleanup(request("/api/cron/cleanup-old-news"));
         expect(res.status).toBe(500);
         expect(runTags()).toEqual([["env:production", "job:cleanup-old-news", "status:failed"]]);
+        expect(archiveTags()).toEqual([["env:production", "status:off"]]);
     });
 });
 
@@ -363,6 +368,7 @@ describe("cleanup-old-news with archiving on", () => {
         expect(body.archive).toEqual({ enabled: true, archived: 3, failed: 0 });
         expect(runTags()).toEqual([["env:production", "job:cleanup-old-news", "status:success"]]);
         expect(gauge("newspaper.cleanup.archived")).toBe(3);
+        expect(archiveTags()).toEqual([["env:production", "status:ok"]]);
         expect(warnings).not.toHaveBeenCalled();
     });
 
@@ -383,6 +389,7 @@ describe("cleanup-old-news with archiving on", () => {
         expect(runTags()).toEqual([["env:production", "job:cleanup-old-news", "status:failed"]]);
         expect(errors).toHaveBeenCalledTimes(1);
         expect(errors).toHaveBeenCalledWith(expect.stringContaining("AccessDenied"));
+        expect(archiveTags()).toEqual([["env:production", "status:partial"]]);
     });
 
     it("deletes nothing when S3 is unreachable", async () => {
@@ -395,6 +402,7 @@ describe("cleanup-old-news with archiving on", () => {
         expect(body.cleanup.deleted).toBe(0);
         expect(body.archive).toEqual({ enabled: true, archived: 0, failed: 3 });
         expect(runTags()).toEqual([["env:production", "job:cleanup-old-news", "status:failed"]]);
+        expect(archiveTags()).toEqual([["env:production", "status:partial"]]);
     });
 
     it("archives and deletes in batches, adding up what each batch deleted", async () => {
@@ -427,6 +435,22 @@ describe("cleanup-old-news with archiving on", () => {
         expect((await res.json()).error).toContain("ARCHIVE_S3_REGION");
         expect(db.deleteMany).not.toHaveBeenCalled();
         expect(runTags()).toEqual([["env:production", "job:cleanup-old-news", "status:failed"]]);
+        expect(archiveTags()).toEqual([["env:production", "status:failed"]]);
+    });
+
+    it("reports the archive as off when the database is down and the bucket is blank", async () => {
+        vi.stubEnv("ARCHIVE_S3_BUCKET", "  ");
+        db.connectDB.mockRejectedValue(new Error("db down"));
+        expect((await cleanup(request("/api/cron/cleanup-old-news"))).status).toBe(500);
+        expect(archiveTags()).toEqual([["env:production", "status:off"]]);
+    });
+
+    it("reports the archive as ready on a skipped night", async () => {
+        db.counts = [100];
+        const res = await cleanup(request("/api/cron/cleanup-old-news"));
+        expect((await res.json()).status).toBe("skipped");
+        expect(send).not.toHaveBeenCalled();
+        expect(archiveTags()).toEqual([["env:production", "status:ok"]]);
     });
 
     it("says archiving is off, and deletes as before, without a bucket", async () => {
@@ -440,5 +464,6 @@ describe("cleanup-old-news with archiving on", () => {
         expect(warnings).toHaveBeenCalledTimes(1);
         expect(warnings).toHaveBeenCalledWith(expect.stringContaining("Article archiving is off"));
         expect(gauge("newspaper.cleanup.archived")).toBeUndefined();
+        expect(archiveTags()).toEqual([["env:production", "status:off"]]);
     });
 });

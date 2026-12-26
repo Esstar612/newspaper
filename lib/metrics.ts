@@ -28,6 +28,12 @@ export const runSeries = (job: Job, status: RunStatus, at: Date): Series[] => [
     series("newspaper.cron.run", COUNT, 1, at, [`job:${job}`, `status:${status}`]),
 ];
 
+export type ArchiveStatus = "ok" | "partial" | "failed" | "off";
+
+export const archiveSeries = (status: ArchiveStatus, at: Date): Series[] => [
+    series("newspaper.cleanup.archive.run", COUNT, 1, at, [`status:${status}`]),
+];
+
 export const ingestSeries = (
     result: { feeds: Array<{ source: string; category: string; count: number }>; upserted: number },
     at: Date

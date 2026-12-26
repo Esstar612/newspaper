@@ -3,7 +3,8 @@ import { connectDB } from "@/lib/db";
 import { Article } from "@/models/Article";
 import { MAX_ARTICLES, MIN_KEEP, RETENTION_DAYS, RETENTION_MS, planCleanup } from "@/lib/cleanup";
 import { ARCHIVE_OFF_MESSAGE, archiveArticles, archiveConfig, s3Client } from "@/lib/archive";
-import { archiveSeries, cleanupSeries, runSeries, sendMetrics } from "@/lib/metrics";
+import { archiveSeries, cleanupSeries, runSeries, sendMetrics, type ArchiveStatus } from "@/lib/metrics";
+import { recordRun } from "@/lib/cron-runs";
 import { deleteVectors } from "@/lib/vectors";
 
 export const runtime = "nodejs";
@@ -41,11 +42,13 @@ export async function GET(req: NextRequest) {
         const plan = planCleanup({ total: totalBefore, expired, newestAt: newestArticle?.createdAt, now });
 
         if (plan.action === "skip") {
+            const archiveStatus: ArchiveStatus = archive ? "ok" : "off";
             await sendMetrics([
                 ...runSeries("cleanup-old-news", "skipped", now),
-                ...archiveSeries(archive ? "ok" : "off", now),
+                ...archiveSeries(archiveStatus, now),
                 ...cleanupSeries({ total: totalBefore }, now),
             ]);
+            await recordRun("cleanup-old-news", "skipped", now, archiveStatus);
             return NextResponse.json({
                 status: "skipped",
                 reason: plan.reason,
@@ -103,11 +106,13 @@ export async function GET(req: NextRequest) {
             .select("createdAt")
             .lean();
 
+        const archiveStatus: ArchiveStatus = !archive ? "off" : failed ? "partial" : "ok";
         await sendMetrics([
             ...runSeries("cleanup-old-news", failed ? "failed" : "success", now),
-            ...archiveSeries(!archive ? "off" : failed ? "partial" : "ok", now),
+            ...archiveSeries(archiveStatus, now),
             ...cleanupSeries({ deleted, total: totalAfter, archived: archive ? archived : undefined }, now),
         ]);
+        await recordRun("cleanup-old-news", failed ? "partial" : "ok", now, archiveStatus);
 
         return NextResponse.json({
             status: failed ? "partial" : "success",
@@ -129,10 +134,9 @@ export async function GET(req: NextRequest) {
             },
         });
     } catch (e: unknown) {
-        await sendMetrics([
-            ...runSeries("cleanup-old-news", "failed", now),
-            ...archiveSeries(process.env.ARCHIVE_S3_BUCKET?.trim() ? "failed" : "off", now),
-        ]);
+        const archiveStatus: ArchiveStatus = process.env.ARCHIVE_S3_BUCKET?.trim() ? "failed" : "off";
+        await sendMetrics([...runSeries("cleanup-old-news", "failed", now), ...archiveSeries(archiveStatus, now)]);
+        await recordRun("cleanup-old-news", "failed", now, archiveStatus);
         return NextResponse.json(
             { error: e instanceof Error ? e.message : "Cleanup failed" },
             { status: 500 }

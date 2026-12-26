@@ -9,9 +9,11 @@ const db = vi.hoisted(() => ({
     connectDB: vi.fn(),
     docs: [] as Array<Record<string, unknown>>,
     bulkWrite: vi.fn(),
+    cronUpdate: vi.fn(),
 }));
 
 vi.mock("@/lib/db", () => ({ connectDB: db.connectDB }));
+vi.mock("@/models/CronRun", () => ({ CronRun: { updateOne: db.cronUpdate } }));
 vi.mock("@/models/Article", () => ({
     Article: {
         find: () => ({ select: () => ({ lean: () => Promise.resolve(db.docs) }) }),
@@ -43,6 +45,8 @@ let upserts = 0;
 let errors: ReturnType<typeof vi.spyOn>;
 
 const runTags = () => posted.filter((s) => s.metric === "newspaper.cron.run").map((s) => s.tags);
+const recorded = () =>
+    db.cronUpdate.mock.calls.map(([, update]) => (update as { $set: { status: string } }).$set.status);
 const gauge = (metric: string) => posted.find((s) => s.metric === metric)?.points[0].value;
 
 beforeEach(() => {
@@ -58,6 +62,7 @@ beforeEach(() => {
     db.connectDB.mockReset().mockResolvedValue(undefined);
     db.docs = [article(1), article(2), article(3)];
     db.bulkWrite.mockReset().mockResolvedValue({});
+    db.cronUpdate.mockReset().mockResolvedValue({ acknowledged: true });
     server.use(
         http.post(DATADOG, async ({ request }) => {
             posted.push(...((await request.json()) as { series: Series[] }).series);
@@ -81,8 +86,9 @@ describe("sync-vectors", () => {
         const res = await GET(request());
         expect(await res.json()).toMatchObject({ status: "skipped", reason: "no-keys" });
         expect(upserts).toBe(0);
-        expect(db.connectDB).not.toHaveBeenCalled();
+        expect(db.bulkWrite).not.toHaveBeenCalled();
         expect(runTags()).toEqual([["env:production", "job:sync-vectors", "status:skipped"]]);
+        expect(recorded()).toEqual(["skipped"]);
     });
 
     it("embeds pending articles and records each hash", async () => {
@@ -93,6 +99,7 @@ describe("sync-vectors", () => {
         expect(ops.map((o) => o.updateOne.filter._id)).toEqual(db.docs.map((d) => d._id));
         expect(new Set(ops.map((o) => o.updateOne.update.$set.embeddedHash)).size).toBe(3);
         expect(runTags()).toEqual([["env:production", "job:sync-vectors", "status:success"]]);
+        expect(recorded()).toEqual(["ok"]);
         expect(gauge("newspaper.vectors.upserted")).toBe(3);
         expect(gauge("newspaper.vectors.pending")).toBe(0);
     });
@@ -111,6 +118,7 @@ describe("sync-vectors", () => {
         expect(await res.json()).toMatchObject({ status: "failed", upserted: 0, failedBatches: 1, pending: 3 });
         expect(db.bulkWrite).not.toHaveBeenCalled();
         expect(runTags()).toEqual([["env:production", "job:sync-vectors", "status:failed"]]);
+        expect(recorded()).toEqual(["failed"]);
         expect(gauge("newspaper.vectors.pending")).toBe(3);
     });
 
@@ -119,6 +127,7 @@ describe("sync-vectors", () => {
         const res = await GET(request());
         expect(res.status).toBe(500);
         expect(runTags()).toEqual([["env:production", "job:sync-vectors", "status:failed"]]);
+        expect(errors).toHaveBeenCalledWith("Cron run record failed for sync-vectors: db down");
     });
 
     it("returns 401 for a bad secret and sends nothing", async () => {
@@ -126,6 +135,7 @@ describe("sync-vectors", () => {
         expect(res.status).toBe(401);
         expect(posted).toEqual([]);
         expect(upserts).toBe(0);
+        expect(db.cronUpdate).not.toHaveBeenCalled();
         expect(errors).not.toHaveBeenCalled();
     });
 });

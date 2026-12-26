@@ -26,6 +26,7 @@ const db = vi.hoisted(() => {
         articleBulkWrite: vi.fn(),
         candleBulkWrite: vi.fn(),
         deleteMany: vi.fn(),
+        cronUpdate: vi.fn(),
         chain,
         queries,
     };
@@ -48,6 +49,7 @@ vi.mock("@/models/Article", () => ({
     },
 }));
 vi.mock("@/models/CandleSeries", () => ({ CandleSeries: { bulkWrite: db.candleBulkWrite } }));
+vi.mock("@/models/CronRun", () => ({ CronRun: { updateOne: db.cronUpdate } }));
 
 const { GET: ingest } = await import("@/app/api/cron/ingest-news/route");
 const { GET: candles } = await import("@/app/api/cron/refresh-candles/route");
@@ -64,6 +66,11 @@ let errors: ReturnType<typeof vi.spyOn>;
 const runTags = () => posted.flat().filter((s) => s.metric === "newspaper.cron.run").map((s) => s.tags);
 const archiveTags = () =>
     posted.flat().filter((s) => s.metric === "newspaper.cleanup.archive.run").map((s) => s.tags);
+const recorded = () =>
+    db.cronUpdate.mock.calls.map(([, update]) => {
+        const { job, status, archive } = (update as { $set: { job: string; status: string; archive: string | null } }).$set;
+        return [job, status, archive];
+    });
 const gauge = (metric: string, tag?: string) =>
     posted.flat().find((s) => s.metric === metric && (!tag || s.tags.includes(tag)))?.points[0].value;
 
@@ -84,6 +91,7 @@ beforeEach(() => {
     db.articleBulkWrite.mockReset().mockResolvedValue({ upsertedCount: 7, matchedCount: 3, modifiedCount: 1 });
     db.candleBulkWrite.mockReset().mockResolvedValue({ upsertedCount: 0, matchedCount: 9, modifiedCount: 9 });
     db.deleteMany.mockReset().mockResolvedValue({ deletedCount: 0 });
+    db.cronUpdate.mockReset().mockResolvedValue({ acknowledged: true });
     server.use(
         http.post(DATADOG, async ({ request }) => {
             posted.push(((await request.json()) as { series: Series[] }).series);
@@ -106,6 +114,7 @@ describe.each([
         const res = await handler()(request(`/api/cron/${job}`, { authorization: "Bearer wrong" }));
         expect(res.status).toBe(401);
         expect(posted).toEqual([]);
+        expect(db.cronUpdate).not.toHaveBeenCalled();
         expect(errors).not.toHaveBeenCalled();
     });
 });
@@ -123,6 +132,7 @@ describe("ingest-news", () => {
         const res = await ingest(request("/api/cron/ingest-news"));
         expect(res.status).toBe(200);
         expect(runTags()).toEqual([["env:production", "job:ingest-news", "status:success"]]);
+        expect(recorded()).toEqual([["ingest-news", "ok", null]]);
         expect(posted.flat().filter((s) => s.metric === "newspaper.ingest.feed.items")).toHaveLength(11);
         expect(gauge("newspaper.ingest.feed.items", "category:health")).toBe(0);
         expect(gauge("newspaper.ingest.feed.items", "category:world")).toBe(1);
@@ -137,6 +147,7 @@ describe("ingest-news", () => {
         const res = await ingest(request("/api/cron/ingest-news"));
         expect((await res.json()).status).toBe("failed");
         expect(runTags()).toEqual([["env:production", "job:ingest-news", "status:failed"]]);
+        expect(recorded()).toEqual([["ingest-news", "failed", null]]);
         expect(gauge("newspaper.ingest.feed.items", "category:world")).toBe(0);
     });
 
@@ -145,6 +156,7 @@ describe("ingest-news", () => {
         const res = await ingest(request("/api/cron/ingest-news"));
         expect((await res.json()).status).toBe("skipped");
         expect(runTags()).toEqual([["env:production", "job:ingest-news", "status:skipped"]]);
+        expect(recorded()).toEqual([["ingest-news", "skipped", null]]);
     });
 
     it("reports a failure when the database is down", async () => {
@@ -152,6 +164,8 @@ describe("ingest-news", () => {
         const res = await ingest(request("/api/cron/ingest-news"));
         expect(res.status).toBe(500);
         expect(runTags()).toEqual([["env:production", "job:ingest-news", "status:failed"]]);
+        expect(db.cronUpdate).not.toHaveBeenCalled();
+        expect(errors).toHaveBeenCalledWith("Cron run record failed for ingest-news: db down");
     });
 
     it("sends nothing for force=1 without a secret configured", async () => {
@@ -159,6 +173,20 @@ describe("ingest-news", () => {
         const res = await ingest(request("/api/cron/ingest-news?force=1", {}));
         expect(res.status).toBe(403);
         expect(posted).toEqual([]);
+        expect(db.cronUpdate).not.toHaveBeenCalled();
+    });
+});
+
+describe("a run record that cannot be written", () => {
+    it("leaves the cron's response and metrics unchanged", async () => {
+        db.cronUpdate.mockRejectedValue(new Error("write refused"));
+        db.newest = { createdAt: new Date() };
+        db.counts = [400, 0, 0, 400];
+        const res = await cleanup(request("/api/cron/cleanup-old-news"));
+        expect(res.status).toBe(200);
+        expect((await res.json()).status).toBe("success");
+        expect(runTags()).toEqual([["env:production", "job:cleanup-old-news", "status:success"]]);
+        expect(errors).toHaveBeenCalledWith("Cron run record failed for cleanup-old-news: write refused");
     });
 });
 
@@ -178,6 +206,7 @@ describe("refresh-candles", () => {
             const res = await candles(request("/api/cron/refresh-candles"));
             expect(res.status).toBe(200);
             expect(runTags()).toEqual([["env:production", "job:refresh-candles", "status:success"]]);
+            expect(recorded()).toEqual([["refresh-candles", "ok", null]]);
             expect(gauge("newspaper.candles.symbols_ok")).toBe(9);
             expect(errors).toHaveBeenCalledTimes(1);
             expect(String(errors.mock.calls[0][0])).toContain("AAPL");
@@ -195,6 +224,7 @@ describe("refresh-candles", () => {
             const res = await candles(request("/api/cron/refresh-candles"));
             expect((await res.json()).status).toBe("failed");
             expect(runTags()).toEqual([["env:production", "job:refresh-candles", "status:failed"]]);
+            expect(recorded()).toEqual([["refresh-candles", "failed", null]]);
             expect(gauge("newspaper.candles.symbols_ok")).toBe(0);
         },
         10_000
@@ -205,6 +235,7 @@ describe("refresh-candles", () => {
         const res = await candles(request("/api/cron/refresh-candles"));
         expect(res.status).toBe(500);
         expect(runTags()).toEqual([["env:production", "job:refresh-candles", "status:failed"]]);
+        expect(errors).toHaveBeenCalledWith("Cron run record failed for refresh-candles: db down");
     });
 });
 
@@ -222,6 +253,7 @@ describe("cleanup-old-news", () => {
         expect(gauge("newspaper.cleanup.deleted")).toBe(20);
         expect(gauge("newspaper.articles.total")).toBe(380);
         expect(archiveTags()).toEqual([["env:production", "status:off"]]);
+        expect(recorded()).toEqual([["cleanup-old-news", "ok", "off"]]);
     });
 
     it("counts the expired articles before planning, then deletes the oldest ones it planned", async () => {
@@ -312,6 +344,7 @@ describe("cleanup-old-news", () => {
         expect(gauge("newspaper.articles.total")).toBe(100);
         expect(gauge("newspaper.cleanup.deleted")).toBeUndefined();
         expect(archiveTags()).toEqual([["env:production", "status:off"]]);
+        expect(recorded()).toEqual([["cleanup-old-news", "skipped", "off"]]);
     });
 
     it("reports a failure when the database is down", async () => {
@@ -369,6 +402,7 @@ describe("cleanup-old-news with archiving on", () => {
         expect(runTags()).toEqual([["env:production", "job:cleanup-old-news", "status:success"]]);
         expect(gauge("newspaper.cleanup.archived")).toBe(3);
         expect(archiveTags()).toEqual([["env:production", "status:ok"]]);
+        expect(recorded()).toEqual([["cleanup-old-news", "ok", "ok"]]);
         expect(warnings).not.toHaveBeenCalled();
     });
 
@@ -390,6 +424,7 @@ describe("cleanup-old-news with archiving on", () => {
         expect(errors).toHaveBeenCalledTimes(1);
         expect(errors).toHaveBeenCalledWith(expect.stringContaining("AccessDenied"));
         expect(archiveTags()).toEqual([["env:production", "status:partial"]]);
+        expect(recorded()).toEqual([["cleanup-old-news", "partial", "partial"]]);
     });
 
     it("deletes nothing when S3 is unreachable", async () => {
@@ -436,6 +471,7 @@ describe("cleanup-old-news with archiving on", () => {
         expect(db.deleteMany).not.toHaveBeenCalled();
         expect(runTags()).toEqual([["env:production", "job:cleanup-old-news", "status:failed"]]);
         expect(archiveTags()).toEqual([["env:production", "status:failed"]]);
+        expect(recorded()).toEqual([["cleanup-old-news", "failed", "failed"]]);
     });
 
     it("reports the archive as off when the database is down and the bucket is blank", async () => {
@@ -451,6 +487,7 @@ describe("cleanup-old-news with archiving on", () => {
         expect((await res.json()).status).toBe("skipped");
         expect(send).not.toHaveBeenCalled();
         expect(archiveTags()).toEqual([["env:production", "status:ok"]]);
+        expect(recorded()).toEqual([["cleanup-old-news", "skipped", "ok"]]);
     });
 
     it("says archiving is off, and deletes as before, without a bucket", async () => {

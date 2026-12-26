@@ -33,7 +33,11 @@ export async function connectDB() {
             .connect(uri, {
                 dbName: "newspaper",
             })
-            .then((mongooseInstance) => mongooseInstance);
+            .then((mongooseInstance) => mongooseInstance)
+            .catch((e: unknown) => {
+                cached.promise = null;
+                throw e;
+            });
     }
 
 

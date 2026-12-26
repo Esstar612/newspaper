@@ -1,6 +1,6 @@
 # 📰 The Newspaper
 
-> A full-stack news site that answers questions about the day's stories, with cited sources, alongside weather forecasts and market data. Built with Next.js 16, TypeScript, MongoDB, Pinecone and Claude, tested in CI with Vitest and Playwright, and monitored with Datadog.
+> A full-stack news site that answers questions about the day's stories, with cited sources, alongside weather forecasts and market data. Built with Next.js 16, TypeScript, MongoDB, Pinecone and Claude, tested in CI with Vitest and Playwright, and monitored with Datadog and UptimeRobot.
 
 ![Next.js](https://img.shields.io/badge/Next.js-16.1.6-black?style=flat-square&logo=next.js)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.0-blue?style=flat-square&logo=typescript)
@@ -111,6 +111,7 @@
 - **GitHub Actions** - Type check, lint, unit tests and the Playwright matrix on every pull request
 - **Claude Code hooks and Claude review** - Lint, type check and related tests run as code is written; every pull request gets an AI review against the project rules
 - **Datadog** - Cron and Ask metrics, with monitors kept as code
+- **UptimeRobot** - Alerts when `/api/health/crons` reports a late or failed cron job
 - **Amazon S3** - Archive of every article cleanup deletes (AWS SDK v3, optional)
 - **Vercel** - Deployment, hosting and cron jobs
 
@@ -396,7 +397,7 @@ Sessions are signed JWT cookies (Auth.js, no auth tables). Each reader's list is
 
 ## 🧪 Testing
 
-- **417 unit tests** across 35 files (Vitest): helpers, hooks, components, pages and every API route. MSW stands in for every external API, so the suite never touches the network.
+- **449 unit tests** across 39 files (Vitest): helpers, hooks, components, pages and every API route. MSW stands in for every external API, so the suite never touches the network.
 - **24 Playwright flows** against a production build and a seeded MongoDB container. CI runs them on desktop Chromium, desktop Firefox and iPhone 15 (WebKit at phone size), which covers all three browser engines and the phone layout; desktop WebKit and Pixel 7 projects remain for local runs. Any request that leaves the origin, or an `/api/ask` call a test has not stubbed, fails the test.
 - **GitHub Actions** runs the type check, lint, unit tests and the Playwright matrix on every pull request, and again on `main`.
 
@@ -445,6 +446,8 @@ Ask was built against a labelled evaluation: a 1,027-article snapshot of product
 
 Every cron run and every question sends metrics to Datadog (runs, failures, per-feed counts, archive outcomes, Ask outcomes and tokens). Eight monitors, kept in `datadog/monitors.json`, alert when a cron job does not run (a run that sends nothing counts as zero), when one fails, when the S3 archive fails, runs only partly or is off in production, when a news feed returns nothing, and when Ask passes its daily cap. `node scripts/datadog-monitors.mjs` creates or updates them by name, with `DD_BEARER_TOKEN` set and an optional `DD_NOTIFY` handle. The "a cron job failed" monitor has already caught a real failure: the price-history job refused by its data provider for all ten symbols. The job now logs the reason per symbol, and later runs recovered.
 
+The Datadog org's Pro trial has since ended, which paused its monitors. The metric code still runs, and alerting now comes from UptimeRobot's free plan polling `GET /api/health/crons` every 5 minutes. Each production cron run records its outcome in the `cronruns` collection, and the endpoint answers 200 only when every job started within the last 25 hours with a status of `ok` or `skipped` and the last cleanup's archive was `ok`; otherwise 503. A job with no recorded run reads "no run recorded yet". The body lists each job's age in hours, status and health, with no article data or error detail. UptimeRobot does not replace the "a news feed returned nothing" and `/api/ask` cap monitors, so those two have no alert today.
+
 ## 🔍 Smoke test
 
 ```bash
@@ -467,6 +470,9 @@ curl -X POST -H "Authorization: Bearer $ADMIN_INGEST_TOKEN" \
 
 # Health check
 curl http://localhost:3000/api/health
+
+# Cron health, the URL UptimeRobot polls (200 or 503)
+curl -i http://localhost:3000/api/health/crons
 ```
 
 > **Note:** `.env.local` points at your production database. Running the app

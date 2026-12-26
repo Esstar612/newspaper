@@ -7,7 +7,7 @@ import { readAnswer, requestAnswer, retrievalQuery, type AnswerArticle, type Tur
 import { isCategory } from "@/lib/categories";
 import { isWhen, sinceFor, type When } from "@/lib/when";
 import { askSeries, sendMetrics, type AskOutcome } from "@/lib/metrics";
-import { incrementUpdate, takeSlot } from "@/lib/rate-limit";
+import { countWithRetry, incrementUpdate, paidBucket, takeSlot } from "@/lib/rate-limit";
 import { deleteVectors, searchVectors } from "@/lib/vectors";
 
 const NO_MATCH = "No recent articles match that question.";
@@ -27,6 +27,15 @@ const increment = async (key: string, expiresAt: Date) => {
     }).lean();
     return doc?.n ?? 0;
 };
+
+async function countPaid(now: Date) {
+    const { key, expiresAt } = paidBucket(now);
+    try {
+        await countWithRetry(increment, key, expiresAt);
+    } catch (e) {
+        console.error(`Paid ask count failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+}
 
 const MAX_HISTORY = 2;
 const MAX_ANSWER_BYTES = 4_000;
@@ -103,6 +112,7 @@ export function createAskHandler({
                 );
             }
             limited = true;
+            if (process.env.VERCEL_ENV === "production") schedule(() => countPaid(now));
 
             const hits = await searchVectors(retrievalQuery(input.q, input.history.at(-1)?.q), {
                 category: input.category,

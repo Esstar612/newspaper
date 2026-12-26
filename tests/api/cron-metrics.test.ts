@@ -71,6 +71,13 @@ const recorded = () =>
         const { job, status, archive } = (update as { $set: { job: string; status: string; archive: string | null } }).$set;
         return [job, status, archive];
     });
+const recordedFeeds = () =>
+    db.cronUpdate.mock.calls.map(([, update]) => {
+        const fields = Object.keys((update as { $set: Record<string, unknown> }).$set).filter((k) => k.startsWith("feeds."));
+        const feeds = new Set(fields.map((k) => k.split(".")[1]));
+        const withItems = new Set(fields.filter((k) => k.endsWith(".itemsAt")).map((k) => k.split(".")[1]));
+        return { feeds: feeds.size, empty: [...feeds].filter((f) => !withItems.has(f)) };
+    });
 const gauge = (metric: string, tag?: string) =>
     posted.flat().find((s) => s.metric === metric && (!tag || s.tags.includes(tag)))?.points[0].value;
 
@@ -133,6 +140,7 @@ describe("ingest-news", () => {
         expect(res.status).toBe(200);
         expect(runTags()).toEqual([["env:production", "job:ingest-news", "status:success"]]);
         expect(recorded()).toEqual([["ingest-news", "ok", null]]);
+        expect(recordedFeeds()).toEqual([{ feeds: 11, empty: ["the-new-york-times:health"] }]);
         expect(posted.flat().filter((s) => s.metric === "newspaper.ingest.feed.items")).toHaveLength(11);
         expect(gauge("newspaper.ingest.feed.items", "category:health")).toBe(0);
         expect(gauge("newspaper.ingest.feed.items", "category:world")).toBe(1);
@@ -148,6 +156,8 @@ describe("ingest-news", () => {
         expect((await res.json()).status).toBe("failed");
         expect(runTags()).toEqual([["env:production", "job:ingest-news", "status:failed"]]);
         expect(recorded()).toEqual([["ingest-news", "failed", null]]);
+        expect(recordedFeeds()).toEqual([{ feeds: 11, empty: expect.arrayContaining(["bbc-sport:sports"]) }]);
+        expect(recordedFeeds()[0].empty).toHaveLength(11);
         expect(gauge("newspaper.ingest.feed.items", "category:world")).toBe(0);
     });
 
@@ -157,6 +167,7 @@ describe("ingest-news", () => {
         expect((await res.json()).status).toBe("skipped");
         expect(runTags()).toEqual([["env:production", "job:ingest-news", "status:skipped"]]);
         expect(recorded()).toEqual([["ingest-news", "skipped", null]]);
+        expect(recordedFeeds()).toEqual([{ feeds: 0, empty: [] }]);
     });
 
     it("reports a failure when the database is down", async () => {

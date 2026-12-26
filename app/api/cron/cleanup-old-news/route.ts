@@ -48,7 +48,7 @@ export async function GET(req: NextRequest) {
                 ...archiveSeries(archiveStatus, now),
                 ...cleanupSeries({ total: totalBefore }, now),
             ]);
-            await recordRun("cleanup-old-news", "skipped", now, archiveStatus);
+            await recordRun("cleanup-old-news", "skipped", now, { archive: archiveStatus });
             return NextResponse.json({
                 status: "skipped",
                 reason: plan.reason,
@@ -112,7 +112,7 @@ export async function GET(req: NextRequest) {
             ...archiveSeries(archiveStatus, now),
             ...cleanupSeries({ deleted, total: totalAfter, archived: archive ? archived : undefined }, now),
         ]);
-        await recordRun("cleanup-old-news", failed ? "partial" : "ok", now, archiveStatus);
+        await recordRun("cleanup-old-news", failed ? "partial" : "ok", now, { archive: archiveStatus });
 
         return NextResponse.json({
             status: failed ? "partial" : "success",
@@ -136,7 +136,7 @@ export async function GET(req: NextRequest) {
     } catch (e: unknown) {
         const archiveStatus: ArchiveStatus = process.env.ARCHIVE_S3_BUCKET?.trim() ? "failed" : "off";
         await sendMetrics([...runSeries("cleanup-old-news", "failed", now), ...archiveSeries(archiveStatus, now)]);
-        await recordRun("cleanup-old-news", "failed", now, archiveStatus);
+        await recordRun("cleanup-old-news", "failed", now, { archive: archiveStatus });
         return NextResponse.json(
             { error: e instanceof Error ? e.message : "Cleanup failed" },
             { status: 500 }

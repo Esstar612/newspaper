@@ -12,6 +12,7 @@ import { connectDB } from "@/lib/db";
 import { CandleSeries } from "@/models/CandleSeries";
 import { SYMBOL_LIST, fetchCandles, HISTORY_DAYS, type CandlePoint } from "@/lib/stocks";
 import { candlesSeries, runSeries, sendMetrics } from "@/lib/metrics";
+import { recordRun } from "@/lib/cron-runs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -67,6 +68,7 @@ export async function GET(req: NextRequest) {
         const symbolsOk = results.filter((r) => r.points > 0).length;
 
         await sendMetrics([...runSeries("refresh-candles", status, now), ...candlesSeries({ symbolsOk }, now)]);
+        await recordRun("refresh-candles", status === "failed" ? "failed" : "ok", now);
 
         return NextResponse.json({
             status,
@@ -81,6 +83,7 @@ export async function GET(req: NextRequest) {
         });
     } catch (e: unknown) {
         await sendMetrics(runSeries("refresh-candles", "failed", now));
+        await recordRun("refresh-candles", "failed", now);
         return NextResponse.json(
             { error: e instanceof Error ? e.message : "Candle refresh failed" },
             { status: 500 }

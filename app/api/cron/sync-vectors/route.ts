@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { connectDB } from "@/lib/db";
 import { Article } from "@/models/Article";
 import { runSeries, sendMetrics, vectorsSeries } from "@/lib/metrics";
+import { recordRun } from "@/lib/cron-runs";
 import { pendingArticles, syncVectors, vectorsConfigured, type VectorArticle } from "@/lib/vectors";
 
 export const runtime = "nodejs";
@@ -19,6 +20,7 @@ export async function GET(req: NextRequest) {
 
         if (!vectorsConfigured()) {
             await sendMetrics(runSeries("sync-vectors", "skipped", now));
+            await recordRun("sync-vectors", "skipped", now);
             return NextResponse.json({ status: "skipped", reason: "no-keys", timestamp: now });
         }
 
@@ -51,10 +53,12 @@ export async function GET(req: NextRequest) {
 
         const status = result.failedBatches ? "failed" : "success";
         await sendMetrics([...runSeries("sync-vectors", status, now), ...vectorsSeries(result, now)]);
+        await recordRun("sync-vectors", status === "failed" ? "failed" : "ok", now);
 
         return NextResponse.json({ status, timestamp: now, total: articles.length, ...result });
     } catch (e: unknown) {
         await sendMetrics(runSeries("sync-vectors", "failed", now));
+        await recordRun("sync-vectors", "failed", now);
         return NextResponse.json(
             { error: e instanceof Error ? e.message : "Vector sync failed" },
             { status: 500 }

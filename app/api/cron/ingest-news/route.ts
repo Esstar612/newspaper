@@ -5,6 +5,7 @@ import { Article } from "@/models/Article";
 import { FEEDS, fetchFeed, mergeArticles, type FeedResult } from "@/lib/feeds";
 import { SKIP_WINDOW_MS, shouldSkipIngest } from "@/lib/ingest";
 import { ingestSeries, runSeries, sendMetrics } from "@/lib/metrics";
+import { recordRun } from "@/lib/cron-runs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -47,6 +48,7 @@ export async function GET(req: NextRequest) {
 
             if (lastArticle && shouldSkipIngest(lastArticle.createdAt, now)) {
                 await sendMetrics(runSeries("ingest-news", "skipped", now));
+                await recordRun("ingest-news", "skipped", now);
                 return NextResponse.json({
                     status: "skipped",
                     message: "News was updated recently (pass ?force=1 to override)",
@@ -85,6 +87,7 @@ export async function GET(req: NextRequest) {
         const upserted = result?.upsertedCount ?? 0;
 
         await sendMetrics([...runSeries("ingest-news", status, now), ...ingestSeries({ feeds, upserted }, now)]);
+        await recordRun("ingest-news", status === "failed" ? "failed" : "ok", now);
 
         return NextResponse.json({
             status,
@@ -105,6 +108,7 @@ export async function GET(req: NextRequest) {
         });
     } catch (e: unknown) {
         await sendMetrics(runSeries("ingest-news", "failed", now));
+        await recordRun("ingest-news", "failed", now);
         return NextResponse.json(
             { error: e instanceof Error ? e.message : "Ingest failed" },
             { status: 500 }

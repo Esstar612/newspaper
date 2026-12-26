@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { http, HttpResponse } from "msw";
 import { NextRequest } from "next/server";
+import { S3Client, type PutObjectCommand } from "@aws-sdk/client-s3";
 import { server } from "../msw";
 import type { Series } from "@/lib/metrics";
 
@@ -70,6 +71,7 @@ beforeEach(() => {
     vi.stubEnv("DD_SITE", "");
     vi.stubEnv("VERCEL_ENV", "production");
     vi.stubEnv("PINECONE_API_KEY", "");
+    vi.stubEnv("ARCHIVE_S3_BUCKET", "");
     posted = [];
     errors = vi.spyOn(console, "error").mockImplementation(() => {});
     db.connectDB.mockReset().mockResolvedValue(undefined);
@@ -313,5 +315,130 @@ describe("cleanup-old-news", () => {
         const res = await cleanup(request("/api/cron/cleanup-old-news"));
         expect(res.status).toBe(500);
         expect(runTags()).toEqual([["env:production", "job:cleanup-old-news", "status:failed"]]);
+    });
+});
+
+describe("cleanup-old-news with archiving on", () => {
+    let warnings: ReturnType<typeof vi.spyOn>;
+    let send: ReturnType<typeof vi.spyOn>;
+    let pineconeDeleted: string[][];
+    const putKeys = () => send.mock.calls.map(([c]: unknown[]) => (c as PutObjectCommand).input.Key);
+    const stories = (ids: string[]) =>
+        ids.map((id) => ({ _id: id, title: `Story ${id}`, createdAt: new Date("2025-12-01T10:00:00Z") })) as Array<{
+            _id: string;
+        }>;
+
+    beforeEach(() => {
+        vi.stubEnv("ARCHIVE_S3_BUCKET", "news-archive");
+        vi.stubEnv("ARCHIVE_S3_REGION", "us-east-1");
+        vi.stubEnv("PINECONE_API_KEY", "test-key");
+        vi.stubEnv("PINECONE_INDEX_HOST", "newspaper-articles-test.svc.pinecone.io");
+        pineconeDeleted = [];
+        server.use(
+            http.post("https://newspaper-articles-test.svc.pinecone.io/vectors/delete", async ({ request }) => {
+                pineconeDeleted.push(((await request.json()) as { ids: string[] }).ids);
+                return HttpResponse.json({});
+            })
+        );
+        warnings = vi.spyOn(console, "warn").mockImplementation(() => {});
+        send = vi.spyOn(S3Client.prototype, "send").mockResolvedValue({} as never);
+        db.newest = { createdAt: new Date() };
+        db.counts = [400, 3, 0, 397];
+        db.expired = stories(["a", "b", "c"]);
+        db.deleteMany.mockResolvedValue({ deletedCount: 3 });
+    });
+
+    it("uploads every full record to S3 before deleting it", async () => {
+        const res = await cleanup(request("/api/cron/cleanup-old-news"));
+        const body = await res.json();
+        expect(putKeys()).toEqual(["articles/2025/12/01/a.json", "articles/2025/12/01/b.json", "articles/2025/12/01/c.json"]);
+        const [put] = send.mock.calls[0] as [PutObjectCommand];
+        expect(put.input.Bucket).toBe("news-archive");
+        expect(JSON.parse(String(put.input.Body)).article).toMatchObject({ _id: "a", title: "Story a" });
+        expect(Math.max(...send.mock.invocationCallOrder)).toBeLessThan(db.deleteMany.mock.invocationCallOrder[0]);
+        expect(db.deleteMany).toHaveBeenCalledWith({ _id: { $in: ["a", "b", "c"] } });
+        expect(pineconeDeleted).toEqual([["a", "b", "c"]]);
+        expect(body.status).toBe("success");
+        expect(body.cleanup.deleted).toBe(3);
+        expect(body.archive).toEqual({ enabled: true, archived: 3, failed: 0 });
+        expect(runTags()).toEqual([["env:production", "job:cleanup-old-news", "status:success"]]);
+        expect(gauge("newspaper.cleanup.archived")).toBe(3);
+        expect(warnings).not.toHaveBeenCalled();
+    });
+
+    it("keeps an article whose upload failed, and deletes only the archived ones", async () => {
+        send.mockImplementation(async (c: unknown) => {
+            if ((c as PutObjectCommand).input.Key?.endsWith("/b.json")) throw new Error("AccessDenied");
+            return {};
+        });
+        db.deleteMany.mockResolvedValue({ deletedCount: 2 });
+        const res = await cleanup(request("/api/cron/cleanup-old-news"));
+        const body = await res.json();
+        expect(db.deleteMany).toHaveBeenCalledWith({ _id: { $in: ["a", "c"] } });
+        expect(pineconeDeleted).toEqual([["a", "c"]]);
+        expect(res.status).toBe(200);
+        expect(body.status).toBe("partial");
+        expect(body.cleanup.deleted).toBe(2);
+        expect(body.archive).toEqual({ enabled: true, archived: 2, failed: 1 });
+        expect(runTags()).toEqual([["env:production", "job:cleanup-old-news", "status:failed"]]);
+        expect(errors).toHaveBeenCalledTimes(1);
+        expect(errors).toHaveBeenCalledWith(expect.stringContaining("AccessDenied"));
+    });
+
+    it("deletes nothing when S3 is unreachable", async () => {
+        send.mockRejectedValue(new Error("getaddrinfo ENOTFOUND"));
+        const res = await cleanup(request("/api/cron/cleanup-old-news"));
+        const body = await res.json();
+        expect(db.deleteMany).not.toHaveBeenCalled();
+        expect(pineconeDeleted).toEqual([]);
+        expect(body.status).toBe("partial");
+        expect(body.cleanup.deleted).toBe(0);
+        expect(body.archive).toEqual({ enabled: true, archived: 0, failed: 3 });
+        expect(runTags()).toEqual([["env:production", "job:cleanup-old-news", "status:failed"]]);
+    });
+
+    it("archives and deletes in batches, adding up what each batch deleted", async () => {
+        const ids = Array.from({ length: 1200 }, (_, i) => `id${i}`);
+        db.counts = [5000, 1200, 0, 3800];
+        db.expired = stories(ids.slice(0, 1000));
+        db.deleteMany.mockImplementation(async (filter: { _id: { $in: string[] } }) => ({ deletedCount: filter._id.$in.length }));
+        const finds: unknown[] = [];
+        const { Article } = await import("@/models/Article");
+        const find = Article.find;
+        vi.spyOn(Article, "find").mockImplementation(((filter: { _id?: { $in: string[] } }) => {
+            finds.push(filter);
+            if (!filter?._id) return find(filter);
+            const wanted = new Set(filter._id.$in);
+            return db.chain(() => stories(ids.filter((id) => wanted.has(id))));
+        }) as typeof Article.find);
+        const body = await (await cleanup(request("/api/cron/cleanup-old-news"))).json();
+        expect(db.deleteMany.mock.calls.map(([f]) => (f as { _id: { $in: string[] } })._id.$in.length)).toEqual([500, 500]);
+        expect(send).toHaveBeenCalledTimes(1000);
+        expect(body.cleanup.deleted).toBe(1000);
+        expect(body.archive).toEqual({ enabled: true, archived: 1000, failed: 0 });
+        expect(finds).toHaveLength(3);
+        expect(db.queries).toContainEqual(["limit", 1000]);
+    });
+
+    it("fails without deleting when the bucket is set but the region is not", async () => {
+        vi.stubEnv("ARCHIVE_S3_REGION", "");
+        const res = await cleanup(request("/api/cron/cleanup-old-news"));
+        expect(res.status).toBe(500);
+        expect((await res.json()).error).toContain("ARCHIVE_S3_REGION");
+        expect(db.deleteMany).not.toHaveBeenCalled();
+        expect(runTags()).toEqual([["env:production", "job:cleanup-old-news", "status:failed"]]);
+    });
+
+    it("says archiving is off, and deletes as before, without a bucket", async () => {
+        vi.stubEnv("ARCHIVE_S3_BUCKET", "");
+        const res = await cleanup(request("/api/cron/cleanup-old-news"));
+        const body = await res.json();
+        expect(send).not.toHaveBeenCalled();
+        expect(db.deleteMany).toHaveBeenCalledWith({ _id: { $in: ["a", "b", "c"] } });
+        expect(body.status).toBe("success");
+        expect(body.archive).toEqual({ enabled: false, archived: 0, failed: 0 });
+        expect(warnings).toHaveBeenCalledTimes(1);
+        expect(warnings).toHaveBeenCalledWith(expect.stringContaining("Article archiving is off"));
+        expect(gauge("newspaper.cleanup.archived")).toBeUndefined();
     });
 });

@@ -42,8 +42,9 @@ export const candlesSeries = (result: { symbolsOk: number }, at: Date): Series[]
     series("newspaper.candles.symbols_ok", GAUGE, result.symbolsOk, at),
 ];
 
-export const cleanupSeries = (result: { deleted?: number; total: number }, at: Date): Series[] => [
+export const cleanupSeries = (result: { deleted?: number; total: number; archived?: number }, at: Date): Series[] => [
     ...(result.deleted === undefined ? [] : [series("newspaper.cleanup.deleted", GAUGE, result.deleted, at)]),
+    ...(result.archived === undefined ? [] : [series("newspaper.cleanup.archived", GAUGE, result.archived, at)]),
     series("newspaper.articles.total", GAUGE, result.total, at),
 ];
 

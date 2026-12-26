@@ -2,11 +2,16 @@ import { NextRequest, NextResponse } from "next/server";
 import { connectDB } from "@/lib/db";
 import { Article } from "@/models/Article";
 import { MAX_ARTICLES, MIN_KEEP, RETENTION_DAYS, RETENTION_MS, planCleanup } from "@/lib/cleanup";
+import { ARCHIVE_OFF_MESSAGE, archiveArticles, archiveConfig, s3Client } from "@/lib/archive";
 import { cleanupSeries, runSeries, sendMetrics } from "@/lib/metrics";
 import { deleteVectors } from "@/lib/vectors";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
+
+const BATCH = 500;
+const MAX_ARCHIVED_PER_RUN = 1000;
 
 export async function GET(req: NextRequest) {
     const now = new Date();
@@ -18,6 +23,9 @@ export async function GET(req: NextRequest) {
         if (cronSecret && authHeader !== `Bearer ${cronSecret}`) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
         }
+
+        const archive = archiveConfig(process.env);
+        if (!archive) console.warn(ARCHIVE_OFF_MESSAGE);
 
         await connectDB();
 
@@ -47,18 +55,44 @@ export async function GET(req: NextRequest) {
             });
         }
 
-        const doomed = plan.count
-            ? await Article.find().sort({ createdAt: 1 }).limit(plan.count).select("_id").lean()
+        const limit = archive ? Math.min(plan.count, MAX_ARCHIVED_PER_RUN) : plan.count;
+        const doomed = limit
+            ? await Article.find().sort({ createdAt: 1 }).limit(limit).select("_id").lean()
             : [];
+        const doomedIds = doomed.map((d) => d._id);
 
-        const deleteResult = doomed.length
-            ? await Article.deleteMany({ _id: { $in: doomed.map((d) => d._id) } })
-            : { deletedCount: 0 };
+        const archiver = archive && { config: archive, client: s3Client(archive) };
+        let deleted = 0;
+        let archived = 0;
+        let failed = 0;
+        let firstError: string | undefined;
+        const deletedIds: string[] = [];
 
-        try {
-            await deleteVectors(doomed.map((d) => String(d._id)));
-        } catch (e) {
-            console.error(`Pinecone delete failed: ${e instanceof Error ? e.message : String(e)}`);
+        for (let start = 0; start < doomedIds.length; start += BATCH) {
+            let ids = doomedIds.slice(start, start + BATCH);
+            if (archiver) {
+                const records = await Article.find({ _id: { $in: ids } }).lean();
+                const result = await archiveArticles(archiver.client, archiver.config, records, now);
+                archived += result.archived.length;
+                failed += result.failed.length;
+                firstError ??= result.firstError;
+                const kept = new Set(result.archived);
+                ids = ids.filter((id) => kept.has(String(id)));
+            }
+            if (!ids.length) continue;
+            const result = await Article.deleteMany({ _id: { $in: ids } });
+            deleted += result.deletedCount;
+            deletedIds.push(...ids.map(String));
+        }
+
+        if (failed) console.error(`S3 archive failed for ${failed} articles, which were kept: ${firstError}`);
+
+        if (deletedIds.length) {
+            try {
+                await deleteVectors(deletedIds);
+            } catch (e) {
+                console.error(`Pinecone delete failed: ${e instanceof Error ? e.message : String(e)}`);
+            }
         }
 
         const oldExpiredCount = await Article.countDocuments({ createdAt: { $lt: cutoff } });
@@ -69,20 +103,21 @@ export async function GET(req: NextRequest) {
             .lean();
 
         await sendMetrics([
-            ...runSeries("cleanup-old-news", "success", now),
-            ...cleanupSeries({ deleted: deleteResult.deletedCount, total: totalAfter }, now),
+            ...runSeries("cleanup-old-news", failed ? "failed" : "success", now),
+            ...cleanupSeries({ deleted, total: totalAfter, archived: archive ? archived : undefined }, now),
         ]);
 
         return NextResponse.json({
-            status: "success",
+            status: failed ? "partial" : "success",
             timestamp: now,
             cleanup: {
                 totalBefore,
                 totalAfter,
-                deleted: deleteResult.deletedCount,
+                deleted,
                 keptPastRetention: oldExpiredCount,
                 floor: MIN_KEEP,
             },
+            archive: { enabled: Boolean(archive), archived, failed },
             database: {
                 currentArticles: totalAfter,
                 oldestArticle: oldestArticle?.createdAt,

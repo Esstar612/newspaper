@@ -111,6 +111,7 @@
 - **GitHub Actions** - Type check, lint, unit tests and the Playwright matrix on every pull request
 - **Claude Code hooks and Claude review** - Lint, type check and related tests run as code is written; every pull request gets an AI review against the project rules
 - **Datadog** - Cron and Ask metrics, with monitors kept as code
+- **Amazon S3** - Archive of every article cleanup deletes (AWS SDK v3, optional)
 - **Vercel** - Deployment, hosting and cron jobs
 
 ---
@@ -264,6 +265,38 @@ never drops below a 120-article floor. Cron delivery is best-effort with no
 retries, so a naive age cutoff would empty the database one retention window after
 ingest broke.
 
+**Archive to S3.** When `ARCHIVE_S3_BUCKET` is set, each article's full record is
+written to S3 as JSON (`<prefix>/YYYY/MM/DD/<id>.json`, by the date it was ingested)
+before it is deleted, and an article is deleted only once its upload succeeded. A
+failed upload keeps the article in MongoDB for the next night, answers
+`status: "partial"` and reports the run as failed to Datadog, so the existing
+cron-failure monitor fires. With archiving on, a run archives and deletes at most
+1,000 articles, in batches of 500. Without a bucket, cleanup deletes as before and
+logs `Article archiving is off`. A bucket without `ARCHIVE_S3_REGION` fails the run
+without deleting anything.
+
+| Variable | Purpose |
+|---|---|
+| `ARCHIVE_S3_BUCKET` | Bucket to archive into; unset turns archiving off |
+| `ARCHIVE_S3_REGION` | The bucket's region (required with a bucket) |
+| `ARCHIVE_S3_PREFIX` | Key prefix, default `articles` |
+| `ARCHIVE_AWS_ROLE_ARN` | IAM role assumed through Vercel OIDC (preferred, no stored keys) |
+| `ARCHIVE_AWS_ACCESS_KEY_ID`, `ARCHIVE_AWS_SECRET_ACCESS_KEY` | A dedicated IAM user's keys, if not using a role |
+
+With neither a role nor keys, the standard AWS credential chain is used, which suits
+local runs; on Vercel that is refused, and the run fails without deleting. Vercel reserves `AWS_REGION` and the `AWS_*` key names, which is why these
+have their own names. The credentials need only `s3:PutObject` on the prefix; listing
+and restoring also need `s3:ListBucket` and `s3:GetObject`.
+
+```bash
+node --env-file=.env.local scripts/archive.mts list 2025/12/01   # keys archived for a day
+node --env-file=.env.local scripts/archive.mts get <id>          # print an archived article
+node --env-file=.env.local scripts/archive.mts restore <id>      # put it back in MongoDB
+```
+
+A restored article keeps its `_id` and dates, is re-embedded by the next vectors run,
+and, being past retention, is archived and deleted again by the next cleanup.
+
 ## 📊 API Usage & Costs
 
 | Service | Daily usage | Free limit | Notes |
@@ -279,8 +312,9 @@ does not change the upstream request count.
 
 | Pinecone | 1 search per question, plus new articles nightly | Starter plan quotas | Integrated embeddings |
 | Anthropic (Claude) | Up to 200 questions | Paid per token | The only paid service |
+| Amazon S3 (optional) | One PUT per article cleanup deletes | Paid per request and per GB stored | Off until `ARCHIVE_S3_BUCKET` is set |
 
-Everything except Claude runs on free tiers. One measured call (Sonnet 5, eight short test articles) cost about $0.005; real usage is tracked by Datadog token gauges, and the 200-a-day cap bounds it.
+Everything except Claude, and S3 when archiving is on, runs on free tiers. One measured call (Sonnet 5, eight short test articles) cost about $0.005; real usage is tracked by Datadog token gauges, and the 200-a-day cap bounds it.
 
 ## 🎨 Features Breakdown
 
@@ -360,7 +394,7 @@ Sessions are signed JWT cookies (Auth.js, no auth tables). Each reader's list is
 
 ## 🧪 Testing
 
-- **387 unit tests** across 33 files (Vitest): helpers, hooks, components, pages and every API route. MSW stands in for every external API, so the suite never touches the network.
+- **411 unit tests** across 35 files (Vitest): helpers, hooks, components, pages and every API route. MSW stands in for every external API, so the suite never touches the network.
 - **24 Playwright flows** against a production build and a seeded MongoDB container. CI runs them on desktop Chromium, desktop Firefox and iPhone 15 (WebKit at phone size), which covers all three browser engines and the phone layout; desktop WebKit and Pixel 7 projects remain for local runs. Any request that leaves the origin, or an `/api/ask` call a test has not stubbed, fails the test.
 - **GitHub Actions** runs the type check, lint, unit tests and the Playwright matrix on every pull request, and again on `main`.
 
@@ -483,6 +517,7 @@ newspaper/
 │   └── *Graph.tsx / *Chart.tsx     # Weather visualisations
 ├── lib/
 │   ├── answer.ts                   # Prompt, citations, follow-up join
+│   ├── archive.ts                  # S3 archive before cleanup deletes
 │   ├── ask.ts                      # /api/ask handler
 │   ├── categories.ts               # Shared section definitions
 │   ├── cleanup.ts                  # Pure retention decision (testable)
@@ -503,6 +538,7 @@ newspaper/
 ├── e2e/                            # Playwright flows and seed
 ├── eval/                           # Golden questions and metrics
 ├── scripts/eval-rag.mts            # Retrieval and answer eval
+├── scripts/archive.mts             # List, read and restore archived articles
 ├── tests/                          # Vitest: api, app, components, lib
 ├── vercel.json                     # Four cron schedules
 └── tailwind.config.js              # Tokens, type scale, fonts

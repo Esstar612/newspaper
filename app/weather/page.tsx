@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useMemo, useState, useEffect } from "react";
+import { useCallback, useMemo, useState, useEffect, type KeyboardEvent } from "react";
 import dynamic from "next/dynamic";
 import {
     Button,
@@ -13,6 +13,7 @@ import {
     TextField,
     cn,
 } from "@/components/ui";
+import { HERO_TEXT, pickBackground } from "@/components/weatherHero";
 
 const TemperatureBarGraph = dynamic(() => import("@/components/TemperatureBarGraph"), { ssr: false });
 const HumidityLineGraph = dynamic(() => import("@/components/HumidityLineGraph"), { ssr: false });
@@ -55,29 +56,6 @@ type LocationSuggestion = {
     lon: number;
 };
 
-/**
- * Condition gradients for the hero card.
- *
- * These used to paint the whole page, and two of them (fog, snow) ended in near-white
- * while the text over them stayed hardcoded white — unreadable. They are now scoped to
- * the hero card and every stop is dark enough to carry white text.
- */
-const weatherBackgrounds: Record<string, string> = {
-    clear: "linear-gradient(160deg, #1e6091 0%, #0d3b66 100%)",
-    clouds: "linear-gradient(160deg, #3d4a5c 0%, #232b36 100%)",
-    rain: "linear-gradient(160deg, #2c3e50 0%, #1a2530 100%)",
-    drizzle: "linear-gradient(160deg, #3a5a73 0%, #22303d 100%)",
-    thunderstorm: "linear-gradient(160deg, #141e30 0%, #243b55 100%)",
-    snow: "linear-gradient(160deg, #4a5a6a 0%, #2a3642 100%)",
-    mist: "linear-gradient(160deg, #4a5568 0%, #2d3444 100%)",
-    fog: "linear-gradient(160deg, #4a5568 0%, #2d3444 100%)",
-    default: "linear-gradient(160deg, #24304a 0%, #161e2e 100%)",
-};
-
-function pickBackground(condition: string): string {
-    const c = (condition || "").toLowerCase();
-    return weatherBackgrounds[c] || weatherBackgrounds.default;
-}
 export default function WeatherPage() {
     const [q, setQ] = useState("");
     const [data, setData] = useState<WeatherUI | null>(null);
@@ -86,6 +64,7 @@ export default function WeatherPage() {
     const [error, setError] = useState("");
     const [suggestions, setSuggestions] = useState<LocationSuggestion[]>([]);
     const [showSuggestions, setShowSuggestions] = useState(false);
+    const [active, setActive] = useState(-1);
     const [geolocating, setGeolocating] = useState(false);
 
     const pageBackground = useMemo(() => pickBackground(data?.condition ?? ""), [data?.condition]);
@@ -234,6 +213,7 @@ export default function WeatherPage() {
         const fetchSuggestions = async () => {
             if (q.trim().length < 2) {
                 setSuggestions([]);
+                setActive(-1);
                 return;
             }
 
@@ -242,6 +222,7 @@ export default function WeatherPage() {
                 if (response.ok) {
                     const resJson = await response.json();
                     setSuggestions((resJson ?? []).slice(0, 5));
+                    setActive(-1);
                 }
             } catch (err) {
                 console.error("Failed to fetch suggestions:", err);
@@ -259,6 +240,24 @@ export default function WeatherPage() {
         setQ(cityName);
         setShowSuggestions(false);
         search(suggestion.name);
+    };
+
+    const suggestionsOpen = showSuggestions && suggestions.length > 0;
+    const optionId = (i: number) => `city-option-${i}`;
+
+    const handleCityKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+            if (!suggestions.length) return;
+            e.preventDefault();
+            setShowSuggestions(true);
+            setActive((i) => (e.key === "ArrowDown" ? (i + 1) % suggestions.length : (i <= 0 ? suggestions.length : i) - 1));
+        } else if (e.key === "Escape") {
+            setShowSuggestions(false);
+            setActive(-1);
+        } else if (e.key === "Enter" && suggestionsOpen && active >= 0) {
+            e.preventDefault();
+            handleSuggestionClick(suggestions[active]);
+        }
     };
 
     const forecastList = useMemo(() => forecast?.list ?? [], [forecast?.list]);
@@ -296,34 +295,45 @@ export default function WeatherPage() {
                                 onChange={(e) => {
                                     setQ(e.target.value);
                                     setShowSuggestions(true);
+                                    setActive(-1);
                                 }}
                                 onFocus={() => setShowSuggestions(true)}
                                 onBlur={() => setTimeout(() => setShowSuggestions(false), 120)}
                                 placeholder="Search for a city…"
                                 autoComplete="off"
+                                onKeyDown={handleCityKeyDown}
                                 role="combobox"
-                                aria-expanded={showSuggestions && suggestions.length > 0}
+                                aria-autocomplete="list"
+                                aria-expanded={suggestionsOpen}
                                 aria-controls="city-suggestions"
+                                aria-activedescendant={suggestionsOpen && active >= 0 ? optionId(active) : undefined}
                             />
 
-                            {showSuggestions && suggestions.length > 0 && (
+                            {suggestionsOpen && (
                                 <ul
                                     id="city-suggestions"
                                     role="listbox"
                                     className="absolute z-20 mt-1 w-full overflow-hidden rounded border border-line bg-raised shadow-lift"
                                 >
                                     {suggestions.map((s, i) => (
-                                        <li key={`${s.name}-${s.lat}-${i}`} role="option" aria-selected={false}>
-                                            <button
-                                                type="button"
-                                                onMouseDown={() => handleSuggestionClick(s)}
-                                                className="block w-full px-3 py-2 text-left text-base text-ink transition-colors hover:bg-surface"
-                                            >
-                                                {s.name}
-                                                <span className="text-ink-subtle">
-                                                    {s.state ? `, ${s.state}` : ""}, {s.country}
-                                                </span>
-                                            </button>
+                                        <li
+                                            key={`${s.name}-${s.lat}-${i}`}
+                                            id={optionId(i)}
+                                            role="option"
+                                            aria-selected={i === active}
+                                            onMouseDown={(e) => {
+                                                e.preventDefault();
+                                                handleSuggestionClick(s);
+                                            }}
+                                            className={cn(
+                                                "cursor-pointer px-3 py-2 text-left text-base text-ink transition-colors hover:bg-surface",
+                                                i === active && "bg-surface"
+                                            )}
+                                        >
+                                            {s.name}
+                                            <span className="text-ink-subtle">
+                                                {s.state ? `, ${s.state}` : ""}, {s.country}
+                                            </span>
                                         </li>
                                     ))}
                                 </ul>
@@ -398,26 +408,26 @@ export default function WeatherPage() {
                                         className="h-24 w-24 shrink-0 sm:h-32 sm:w-32"
                                     />
                                     <div>
-                                        <p className="font-serif text-2xl font-semibold text-white">
+                                        <p className={cn("font-serif text-2xl font-semibold", HERO_TEXT.strong)}>
                                             {data.location}
                                         </p>
-                                        <p className="text-lg capitalize text-white/80">{data.description}</p>
+                                        <p className={cn("text-lg capitalize", HERO_TEXT.soft)}>{data.description}</p>
                                     </div>
                                 </div>
 
                                 <div className="text-right">
-                                    <p className="tabular text-6xl font-semibold leading-none text-white">
+                                    <p className={cn("tabular text-6xl font-semibold leading-none", HERO_TEXT.strong)}>
                                         {Math.round(data.temperature)}°
                                     </p>
-                                    <dl className="mt-3 flex justify-end gap-5 text-sm text-white/80">
+                                    <dl className={cn("mt-3 flex justify-end gap-5 text-sm", HERO_TEXT.soft)}>
                                         <div>
-                                            <dt className="text-2xs uppercase tracking-wide text-white/60">
+                                            <dt className={cn("text-2xs uppercase tracking-wide", HERO_TEXT.label)}>
                                                 Humidity
                                             </dt>
                                             <dd className="tabular">{data.humidity}%</dd>
                                         </div>
                                         <div>
-                                            <dt className="text-2xs uppercase tracking-wide text-white/60">
+                                            <dt className={cn("text-2xs uppercase tracking-wide", HERO_TEXT.label)}>
                                                 Local time
                                             </dt>
                                             <dd className="tabular">{data.time}</dd>

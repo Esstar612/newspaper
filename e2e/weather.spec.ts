@@ -29,3 +29,31 @@ test.describe("with location granted", () => {
         await expect(page.getByRole("combobox", { name: "City" })).toHaveValue("London");
     });
 });
+
+test("the city list works from the keyboard", async ({ page }) => {
+    await page.goto("/weather");
+    const box = page.getByRole("combobox", { name: "City" });
+    await box.fill("Lon");
+    const gb = page.getByRole("option", { name: "London, GB", exact: true });
+    const ontario = page.getByRole("option", { name: "London, Ontario, CA", exact: true });
+    await expect(gb).toBeVisible();
+
+    await box.press("ArrowDown");
+    await box.press("ArrowDown");
+    await expect(ontario).toHaveAttribute("aria-selected", "true");
+    await expect(box).toHaveAttribute("aria-activedescendant", (await ontario.getAttribute("id"))!);
+    await box.press("ArrowUp");
+    await expect(gb).toHaveAttribute("aria-selected", "true");
+    await expect(ontario).toHaveAttribute("aria-selected", "false");
+
+    const weather = page.waitForRequest((r) => r.url().includes("/api/weather") && new URL(r.url()).searchParams.get("q") === "London");
+    await box.press("Enter");
+    await weather;
+    await expect(box).toHaveValue("London, GB");
+    await expect(page.getByRole("listbox")).toHaveCount(0);
+
+    await box.fill("Lond");
+    await expect(gb).toBeVisible();
+    await box.press("Escape");
+    await expect(page.getByRole("listbox")).toHaveCount(0);
+});

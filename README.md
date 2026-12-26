@@ -34,6 +34,7 @@
 - Three article weights (lead, feature, and an "In brief" column set), so a page of stories reads as a front page rather than a grid
 - **Light and dark themes**, following your OS by default and remembering your choice
 - Every colour routed through CSS custom properties; all text clears **WCAG AA** contrast in both themes
+- WCAG 2.1 A and AA checked by axe-core in the Playwright suite on every CI run: each page in light and dark, with the Ask and city lists open and closed, an answer shown, the Markets page signed in and out, and the error and warning banners. Text on the weather card's gradients, which axe cannot measure, is checked against every gradient stop by a unit test
 - Keyboard-navigable tabs, visible focus rings, and `prefers-reduced-motion` support
 
 ### 🌤️ Weather Dashboard
@@ -396,8 +397,8 @@ Sessions are signed JWT cookies (Auth.js, no auth tables). Each reader's list is
 
 ## 🧪 Testing
 
-- **475 unit tests** across 39 files (Vitest): helpers, hooks, components, pages and every API route. MSW stands in for every external API, so the suite never touches the network.
-- **24 Playwright flows** against a production build and a seeded MongoDB container. CI runs them on desktop Chromium, desktop Firefox and iPhone 15 (WebKit at phone size), which covers all three browser engines and the phone layout; desktop WebKit and Pixel 7 projects remain for local runs. Any request that leaves the origin, or an `/api/ask` call a test has not stubbed, fails the test.
+- **480 unit tests** across 40 files (Vitest): helpers, hooks, components, pages and every API route. MSW stands in for every external API, so the suite never touches the network.
+- **47 Playwright tests**, 22 of them axe accessibility checks, against a production build and a seeded MongoDB container. CI runs them on desktop Chromium, desktop Firefox and iPhone 15 (WebKit at phone size), which covers all three browser engines and the phone layout; desktop WebKit and Pixel 7 projects remain for local runs. Any request that leaves the origin, or an `/api/ask` call a test has not stubbed, fails the test.
 - **GitHub Actions** runs the type check, lint, unit tests and the Playwright matrix on every pull request, and again on `main`.
 
 ```bash

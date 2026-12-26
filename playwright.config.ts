@@ -31,6 +31,10 @@ export default defineConfig({
             PINECONE_API_KEY: "",
             PINECONE_INDEX_HOST: "",
             ANTHROPIC_API_KEY: "",
+            AUTH_SECRET: "e2e-only-auth-secret-not-used-anywhere-else",
+            AUTH_GITHUB_ID: "e2e-github-id",
+            AUTH_GITHUB_SECRET: "e2e-github-secret",
+            AUTH_TRUST_HOST: "true",
         },
     },
 });

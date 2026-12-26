@@ -52,6 +52,7 @@
 - Quotes cached client- and server-side: repeat visits render instantly and issue **no network request at all**
 - Currency conversion into 30+ currencies via Frankfurter
 - Prices are delayed, and the UI says so rather than claiming otherwise
+- Optional reader accounts: sign in with GitHub and your watchlist follows you across devices (see Reader accounts below)
 
 ### 🤖 Automated Data Management
 - **Four cron jobs**: news ingestion, article vectors for search, price-history refresh, and database cleanup
@@ -128,6 +129,7 @@ Before you begin, ensure you have:
 Optional:
   - [Anthropic](https://console.anthropic.com/) and [Pinecone](https://www.pinecone.io/) for Ask; without them the box is a headline search and Ask says it is not set up
   - [Datadog](https://www.datadoghq.com/) for metrics; without a key nothing is sent
+  - A [GitHub OAuth app](https://github.com/settings/developers) for reader accounts; without it there is no sign-in and the watchlist is the fixed ten symbols
 
 News needs **no key at all**: it reads public RSS feeds. `NEWS_API_KEY` and `NYT_API_KEY` are optional and used only by the development-only manual ingest.
 
@@ -205,12 +207,24 @@ Plus `tags: [String]`: the category or categories the article was ingested under
 
 One stored year serves every chart range, so 1M/3M/6M/1Y are slices of the same document rather than four separate lookups.
 
+### ReaderWatchlist Model
+
+```typescript
+{
+  userId: String,          // "github:<account id>", unique
+  symbols: [String],       // tracked symbols, in the reader's order
+}
+```
+
+Only used when reader accounts are on.
+
 ### Indexes
 - `url`: unique, for deduplication
 - `publishedAt`: sorted feed queries
 - `source + publishedAt`: filtered sorted queries
 - `tags + publishedAt`: category tabs, which would otherwise be a collection scan
 - `symbol`: unique, on CandleSeries
+- `userId`: unique, on ReaderWatchlist
 
 ---
 
@@ -290,6 +304,7 @@ Everything except Claude runs on free tiers. One measured call (Sonnet 5, eight 
 - **Watchlist**: ten symbols in one bulk request, cached so revisits fetch nothing
 - **Price chart**: 1M/3M/6M/1Y, served from MongoDB rather than a live API
 - **Currency conversion**: 30+ currencies, applied to both the quote and the chart
+- **Your watchlist** (with reader accounts on): remove or add any of the ten tracked symbols. Signed out, the choice is saved on this device. Signed in with GitHub, it is saved to your account; the first time a device signs in, the list it saved is merged into the account. An empty list stays empty; a device that never saved a list shows all ten. The front-page ticker always shows all ten.
 - **Honest states**: when quotes are unavailable the page says so and offers a retry; the chart keeps working regardless, because its data is local
 
 ---
@@ -325,6 +340,16 @@ Everything except Claude runs on free tiers. One measured call (Sonnet 5, eight 
       https://your-app.vercel.app/api/admin/backfill-candles
     ```
 
+### Reader accounts (Optional)
+
+Accounts turn on only when `AUTH_SECRET`, `AUTH_GITHUB_ID` and `AUTH_GITHUB_SECRET` are all set. With any of them missing, `/stocks` has no sign-in or edit controls and `/api/auth/*` and `/api/account/watchlist` answer 404.
+
+1. Create a GitHub OAuth app at github.com/settings/developers. Homepage URL: your site. Callback URL: `https://your-app.vercel.app/api/auth/callback/github`. For local development, a second app with `http://localhost:3000/api/auth/callback/github`.
+2. Set `AUTH_GITHUB_ID` and `AUTH_GITHUB_SECRET` from that app, and `AUTH_SECRET` from `npx auth secret` or `openssl rand -base64 32`.
+3. Hosting outside Vercel, also set `AUTH_TRUST_HOST=true` (or `AUTH_URL`).
+
+Sessions are signed JWT cookies (Auth.js, no auth tables). Each reader's list is one document in the `readerwatchlists` collection, keyed by GitHub account id. Signing in during development writes to whatever database `MONGODB_URI` points at.
+
 ### Custom Domain (Optional)
 
 1. Go to Project Settings → Domains
@@ -335,8 +360,8 @@ Everything except Claude runs on free tiers. One measured call (Sonnet 5, eight 
 
 ## 🧪 Testing
 
-- **362 unit tests** across 28 files (Vitest): helpers, hooks, components, pages and every API route. MSW stands in for every external API, so the suite never touches the network.
-- **22 Playwright flows** against a production build and a seeded MongoDB container. CI runs them on desktop Chromium, desktop Firefox and iPhone 15 (WebKit at phone size), which covers all three browser engines and the phone layout; desktop WebKit and Pixel 7 projects remain for local runs. Any request that leaves the origin, or an `/api/ask` call a test has not stubbed, fails the test.
+- **387 unit tests** across 33 files (Vitest): helpers, hooks, components, pages and every API route. MSW stands in for every external API, so the suite never touches the network.
+- **24 Playwright flows** against a production build and a seeded MongoDB container. CI runs them on desktop Chromium, desktop Firefox and iPhone 15 (WebKit at phone size), which covers all three browser engines and the phone layout; desktop WebKit and Pixel 7 projects remain for local runs. Any request that leaves the origin, or an `/api/ask` call a test has not stubbed, fails the test.
 - **GitHub Actions** runs the type check, lint, unit tests and the Playwright matrix on every pull request, and again on `main`.
 
 ```bash
@@ -419,7 +444,9 @@ curl http://localhost:3000/api/health
 newspaper/
 ├── app/
 │   ├── api/
+│   │   ├── account/watchlist/      # A signed-in reader's watchlist
 │   │   ├── ask/                    # Cited answers (rate-limited)
+│   │   ├── auth/[...nextauth]/     # GitHub sign-in (Auth.js)
 │   │   ├── admin/
 │   │   │   ├── backfill-candles/   # One-off price-history populate
 │   │   │   ├── backfill-tags/      # One-off category repair

@@ -3,7 +3,7 @@ import { connectDB } from "@/lib/db";
 import { Article } from "@/models/Article";
 import { MAX_ARTICLES, MIN_KEEP, RETENTION_DAYS, RETENTION_MS, planCleanup } from "@/lib/cleanup";
 import { ARCHIVE_OFF_MESSAGE, archiveArticles, archiveConfig, s3Client } from "@/lib/archive";
-import { cleanupSeries, runSeries, sendMetrics } from "@/lib/metrics";
+import { archiveSeries, cleanupSeries, runSeries, sendMetrics } from "@/lib/metrics";
 import { deleteVectors } from "@/lib/vectors";
 
 export const runtime = "nodejs";
@@ -43,6 +43,7 @@ export async function GET(req: NextRequest) {
         if (plan.action === "skip") {
             await sendMetrics([
                 ...runSeries("cleanup-old-news", "skipped", now),
+                ...archiveSeries(archive ? "ok" : "off", now),
                 ...cleanupSeries({ total: totalBefore }, now),
             ]);
             return NextResponse.json({
@@ -104,6 +105,7 @@ export async function GET(req: NextRequest) {
 
         await sendMetrics([
             ...runSeries("cleanup-old-news", failed ? "failed" : "success", now),
+            ...archiveSeries(!archive ? "off" : failed ? "partial" : "ok", now),
             ...cleanupSeries({ deleted, total: totalAfter, archived: archive ? archived : undefined }, now),
         ]);
 
@@ -127,7 +129,10 @@ export async function GET(req: NextRequest) {
             },
         });
     } catch (e: unknown) {
-        await sendMetrics(runSeries("cleanup-old-news", "failed", now));
+        await sendMetrics([
+            ...runSeries("cleanup-old-news", "failed", now),
+            ...archiveSeries(process.env.ARCHIVE_S3_BUCKET?.trim() ? "failed" : "off", now),
+        ]);
         return NextResponse.json(
             { error: e instanceof Error ? e.message : "Cleanup failed" },
             { status: 500 }

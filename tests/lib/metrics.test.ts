@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { delay, http, HttpResponse } from "msw";
 import { server } from "../msw";
 import {
+    archiveSeries,
     candlesSeries,
     vectorsSeries,
     askSeries,
@@ -36,6 +37,18 @@ describe("series builders", () => {
                 type: 1,
                 points: [{ timestamp: SECONDS, value: 1 }],
                 tags: ["env:production", "job:ingest-news", "status:skipped"],
+            },
+        ]);
+    });
+
+    it("counts one archive outcome, tagged with its status", () => {
+        vi.stubEnv("VERCEL_ENV", "production");
+        expect(archiveSeries("partial", AT)).toEqual([
+            {
+                metric: "newspaper.cleanup.archive.run",
+                type: 1,
+                points: [{ timestamp: SECONDS, value: 1 }],
+                tags: ["env:production", "status:partial"],
             },
         ]);
     });

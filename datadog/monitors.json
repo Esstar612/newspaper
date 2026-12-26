@@ -5,7 +5,7 @@
         "query": "sum(last_25h):sum:newspaper.cron.run{env:production,job:ingest-news}.as_count() < 1",
         "message": "The news ingest has not reported a run in 25 hours, so no new articles are arriving. Check the Vercel cron logs, then run it by hand: GET /api/cron/ingest-news?force=1 with the header Authorization: Bearer <CRON_SECRET>.",
         "tags": ["service:newspaper", "managed-by:script"],
-        "options": { "thresholds": { "critical": 1 }, "require_full_window": false }
+        "options": { "thresholds": { "critical": 1 }, "require_full_window": false, "on_missing_data": "default" }
     },
     {
         "name": "[newspaper] refresh-candles did not run",
@@ -13,7 +13,7 @@
         "query": "sum(last_25h):sum:newspaper.cron.run{env:production,job:refresh-candles}.as_count() < 1",
         "message": "The price history refresh has not reported a run in 25 hours, so charts are going stale. Check the Vercel cron logs for /api/cron/refresh-candles.",
         "tags": ["service:newspaper", "managed-by:script"],
-        "options": { "thresholds": { "critical": 1 }, "require_full_window": false }
+        "options": { "thresholds": { "critical": 1 }, "require_full_window": false, "on_missing_data": "default" }
     },
     {
         "name": "[newspaper] cleanup-old-news did not run",
@@ -21,7 +21,7 @@
         "query": "sum(last_25h):sum:newspaper.cron.run{env:production,job:cleanup-old-news}.as_count() < 1",
         "message": "The article cleanup has not reported a run in 25 hours, so the collection is growing past its retention. Check the Vercel cron logs for /api/cron/cleanup-old-news.",
         "tags": ["service:newspaper", "managed-by:script"],
-        "options": { "thresholds": { "critical": 1 }, "require_full_window": false }
+        "options": { "thresholds": { "critical": 1 }, "require_full_window": false, "on_missing_data": "default" }
     },
     {
         "name": "[newspaper] sync-vectors did not run",
@@ -29,13 +29,21 @@
         "query": "sum(last_25h):sum:newspaper.cron.run{env:production,job:sync-vectors}.as_count() < 1",
         "message": "The Pinecone sync has not reported a run in 25 hours, so new articles are not searchable. Check the Vercel cron logs for /api/cron/sync-vectors.",
         "tags": ["service:newspaper", "managed-by:script"],
-        "options": { "thresholds": { "critical": 1 }, "require_full_window": false }
+        "options": { "thresholds": { "critical": 1 }, "require_full_window": false, "on_missing_data": "default" }
     },
     {
         "name": "[newspaper] a cron job failed",
         "type": "query alert",
         "query": "sum(last_25h):sum:newspaper.cron.run{env:production,status:failed} by {job}.as_count() > 0",
         "message": "{{job.name}} reported a failed run. Check its Vercel logs. This alert clears on its own 25 hours after the failure, even if a re-run succeeds, or it can be resolved by hand.",
+        "tags": ["service:newspaper", "managed-by:script"],
+        "options": { "thresholds": { "critical": 0 }, "require_full_window": false }
+    },
+    {
+        "name": "[newspaper] article archive failed or is off",
+        "type": "query alert",
+        "query": "sum(last_25h):sum:newspaper.cleanup.archive.run{env:production,!status:ok} by {status}.as_count() > 0",
+        "message": "The nightly S3 archive in /api/cron/cleanup-old-news reported {{status.name}}. partial: some uploads failed, and those articles were kept for the next night. failed: the cleanup run threw an error with a bucket set, so \"a cron job failed\" fires too; the logs show whether it stopped before or after archiving. off: ARCHIVE_S3_BUCKET is not set in production, so any article cleanup deletes is not archived. Check the Vercel logs for the route. A run that never reports is caught by \"cleanup-old-news did not run\". This alert clears on its own 25 hours after the run, or it can be resolved by hand.",
         "tags": ["service:newspaper", "managed-by:script"],
         "options": { "thresholds": { "critical": 0 }, "require_full_window": false }
     },

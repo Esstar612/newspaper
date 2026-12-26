@@ -269,8 +269,10 @@ ingest broke.
 written to S3 as JSON (`<prefix>/YYYY/MM/DD/<id>.json`, by the date it was ingested)
 before it is deleted, and an article is deleted only once its upload succeeded. A
 failed upload keeps the article in MongoDB for the next night, answers
-`status: "partial"` and reports the run as failed to Datadog, so the existing
-cron-failure monitor fires. With archiving on, a run archives and deletes at most
+`status: "partial"` and reports the run as failed to Datadog. Every run also sends
+`newspaper.cleanup.archive.run` tagged `ok`, `partial`, `failed` or `off`, and the
+"article archive failed or is off" monitor fires on anything but `ok`; a run that
+times out sends nothing, which "cleanup-old-news did not run" catches. With archiving on, a run archives and deletes at most
 1,000 articles, in batches of 500. Without a bucket, cleanup deletes as before and
 logs `Article archiving is off`. A bucket without `ARCHIVE_S3_REGION` fails the run
 without deleting anything.
@@ -394,7 +396,7 @@ Sessions are signed JWT cookies (Auth.js, no auth tables). Each reader's list is
 
 ## 🧪 Testing
 
-- **411 unit tests** across 35 files (Vitest): helpers, hooks, components, pages and every API route. MSW stands in for every external API, so the suite never touches the network.
+- **417 unit tests** across 35 files (Vitest): helpers, hooks, components, pages and every API route. MSW stands in for every external API, so the suite never touches the network.
 - **24 Playwright flows** against a production build and a seeded MongoDB container. CI runs them on desktop Chromium, desktop Firefox and iPhone 15 (WebKit at phone size), which covers all three browser engines and the phone layout; desktop WebKit and Pixel 7 projects remain for local runs. Any request that leaves the origin, or an `/api/ask` call a test has not stubbed, fails the test.
 - **GitHub Actions** runs the type check, lint, unit tests and the Playwright matrix on every pull request, and again on `main`.
 
@@ -441,7 +443,7 @@ Ask was built against a labelled evaluation: a 1,027-article snapshot of product
 
 ## 📡 Observability
 
-Every cron run and every question sends metrics to Datadog (runs, failures, per-feed counts, Ask outcomes and tokens). Seven monitors, kept in `datadog/monitors.json`, alert when a cron job does not run, when one fails, when a news feed returns nothing, and when Ask passes its daily cap. The "a cron job failed" monitor has already caught a real failure: the price-history job refused by its data provider for all ten symbols. The job now logs the reason per symbol, and later runs recovered.
+Every cron run and every question sends metrics to Datadog (runs, failures, per-feed counts, archive outcomes, Ask outcomes and tokens). Eight monitors, kept in `datadog/monitors.json`, alert when a cron job does not run (a run that sends nothing counts as zero), when one fails, when the S3 archive fails, runs only partly or is off in production, when a news feed returns nothing, and when Ask passes its daily cap. `node scripts/datadog-monitors.mjs` creates or updates them by name, with `DD_BEARER_TOKEN` set and an optional `DD_NOTIFY` handle. The "a cron job failed" monitor has already caught a real failure: the price-history job refused by its data provider for all ten symbols. The job now logs the reason per symbol, and later runs recovered.
 
 ## 🔍 Smoke test
 
@@ -534,7 +536,7 @@ newspaper/
 │   ├── Article.ts
 │   ├── AskUsage.ts                 # Rate-limit counters
 │   └── CandleSeries.ts
-├── datadog/monitors.json           # Seven monitors, as code
+├── datadog/monitors.json           # Eight monitors, as code
 ├── e2e/                            # Playwright flows and seed
 ├── eval/                           # Golden questions and metrics
 ├── scripts/eval-rag.mts            # Retrieval and answer eval

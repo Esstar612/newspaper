@@ -12,6 +12,7 @@ const db = vi.hoisted(() => ({
     usage: new Map<string, number>(),
     expiries: new Map<string, Date>(),
     updates: [] as Array<{ filter: unknown; update: unknown; options: unknown }>,
+    failPaid: false,
 }));
 
 vi.mock("@/lib/db", () => ({ connectDB: db.connectDB }));
@@ -37,6 +38,7 @@ vi.mock("@/models/AskUsage", () => ({
             options: unknown
         ) => {
             db.updates.push({ filter, update, options });
+            if (db.failPaid && filter.key.startsWith("paid:")) throw new Error("paid write refused");
             if (!db.usage.has(filter.key)) db.expiries.set(filter.key, update.$setOnInsert.expiresAt);
             const n = (db.usage.get(filter.key) ?? 0) + update.$inc.n;
             db.usage.set(filter.key, n);
@@ -95,6 +97,7 @@ let errors: ReturnType<typeof vi.spyOn>;
 const reply = (content: TextBlock[], stop_reason: Message["stop_reason"] = "end_turn") =>
     HttpResponse.json(makeMessage(content, stop_reason));
 
+const paidCount = () => [...db.usage].filter(([k]) => k.startsWith("paid:")).reduce((n, [, v]) => n + v, 0);
 const outcomes = () => posted.filter((s) => s.metric === "newspaper.ask").map((s) => s.tags.find((t) => t.startsWith("outcome:")));
 
 beforeEach(() => {
@@ -111,6 +114,7 @@ beforeEach(() => {
     db.usage = new Map();
     db.expiries = new Map();
     db.updates = [];
+    db.failPaid = false;
     hits = ["a1", "a2"];
     scores = {};
     searches = [];
@@ -336,7 +340,52 @@ describe("/api/ask", () => {
         vi.setSystemTime(new Date("2026-09-30T14:40:00Z"));
         await ask({ q: "What did the bank do?" });
         const expiries = Object.fromEntries([...db.expiries].map(([k, v]) => [k.split(":")[0], v.toISOString()]));
-        expect(expiries).toEqual({ ip: "2026-09-30T15:00:00.000Z", day: "2026-10-01T00:00:00.000Z" });
+        expect(expiries).toEqual({
+            ip: "2026-09-30T15:00:00.000Z",
+            day: "2026-10-01T00:00:00.000Z",
+            paid: "2026-10-01T15:00:00.000Z",
+        });
+    });
+
+    it("counts an answered question in this hour's paid bucket", async () => {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(new Date("2026-09-30T14:25:00Z"));
+        expect((await ask({ q: "What did the bank do?" })).status).toBe(200);
+        expect(db.usage.get("paid:2026-09-30T14")).toBe(1);
+        expect(db.expiries.get("paid:2026-09-30T14")).toEqual(new Date("2026-10-01T15:00:00Z"));
+    });
+
+    it("counts a question with no match and one Claude failed on as paid", async () => {
+        hits = [];
+        await ask({ q: "What happened on Mars?" });
+        hits = ["a1"];
+        claudeReply = () => HttpResponse.json({ type: "error", error: { type: "api_error", message: "boom" } }, { status: 500 });
+        expect((await ask({ q: "What did the bank do?" })).status).toBe(502);
+        expect(outcomes()).toEqual(["outcome:no_match", "outcome:error"]);
+        expect(paidCount()).toBe(2);
+    });
+
+    it("counts no paid question when limited, unconfigured or invalid", async () => {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(new Date("2026-09-30T14:25:00Z"));
+        db.usage.set("day:2026-09-30", 200);
+        expect((await ask({ q: "What did the bank do?" })).status).toBe(429);
+        expect((await ask({ q: "hi" })).status).toBe(400);
+        vi.stubEnv("ANTHROPIC_API_KEY", "");
+        expect((await ask({ q: "What did the bank do?" })).status).toBe(503);
+        expect(paidCount()).toBe(0);
+    });
+
+    it.each(["preview", "development", ""])("counts no paid question when VERCEL_ENV is %j", async (env) => {
+        vi.stubEnv("VERCEL_ENV", env);
+        expect((await ask({ q: "What did the bank do?" })).status).toBe(200);
+        expect(paidCount()).toBe(0);
+    });
+
+    it("still answers when the paid count fails, and logs it", async () => {
+        db.failPaid = true;
+        expect((await ask({ q: "What did the bank do?" })).status).toBe(200);
+        expect(errors).toHaveBeenCalledWith("Paid ask count failed: paid write refused");
     });
 
     it("reports a database outage before the limiter as unavailable", async () => {

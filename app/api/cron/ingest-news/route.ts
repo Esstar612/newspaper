@@ -87,7 +87,7 @@ export async function GET(req: NextRequest) {
         const upserted = result?.upsertedCount ?? 0;
 
         await sendMetrics([...runSeries("ingest-news", status, now), ...ingestSeries({ feeds, upserted }, now)]);
-        await recordRun("ingest-news", status === "failed" ? "failed" : "ok", now);
+        await recordRun("ingest-news", status === "failed" ? "failed" : "ok", now, { feeds });
 
         return NextResponse.json({
             status,

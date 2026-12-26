@@ -23,7 +23,7 @@
 
 ### 📰 Multi-Source News Aggregation
 - Headlines from **The New York Times** and the **BBC**, via their public RSS feeds: no API keys, no rate limits
-- ~450 articles pulled daily across **11 per-section feeds**, deduplicated to ~400 unique
+- **11 per-section feeds** pulled daily; one fetch on 2026-12-26 gave 428 articles, 386 unique after deduplication
 - Automatic daily ingestion via cron
 - Keyword search and cursor-based pagination
 - **Seven sections**, where the feed requested *is* the category:
@@ -111,7 +111,7 @@
 - **GitHub Actions** - Type check, lint, unit tests and the Playwright matrix on every pull request
 - **Claude Code hooks and Claude review** - Lint, type check and related tests run as code is written; every pull request gets an AI review against the project rules
 - **Datadog** - Cron and Ask metrics, with monitors kept as code
-- **UptimeRobot** - Alerts when `/api/health/crons` reports a late or failed cron job
+- **UptimeRobot** - Alerts when `/api/health/crons` reports a late or failed cron job, a news feed that returned nothing, or more than 200 paid questions in a day
 - **Amazon S3** - Archive of every article cleanup deletes (AWS SDK v3, optional)
 - **Vercel** - Deployment, hosting and cron jobs
 
@@ -238,7 +238,7 @@ day each, with up to ±59 minutes of scheduling jitter.
 ### News ingestion (`0 0 * * *`)
 Fetches **11 per-section RSS feeds** in parallel (NYT world/business/technology/science/health,
 BBC the same five, plus BBC Sport). The feed requested *is* the category, so no
-guessing is involved. Roughly 450 articles pulled, ~400 unique after
+guessing is involved. One fetch on 2026-12-26 pulled 428 articles, 386 unique after
 URL-normalised deduplication that merges categories rather than overwriting them.
 
 Per-feed counts are returned in the response, so a feed that dies is visible
@@ -309,15 +309,14 @@ and, being past retention, is archived and deleted again by the next cleanup.
 | Market Data candles | 10 | 100 credits | One per symbol, once daily |
 | OpenWeatherMap | On demand | 1,000 | Weather, forecast, geocoding |
 | Frankfurter | On demand | none | Keyless |
-
-Quote requests are capped by a five-minute server-side cache, so traffic volume
-does not change the upstream request count.
-
 | Pinecone | 1 search per question, plus new articles nightly | Starter plan quotas | Integrated embeddings |
 | Anthropic (Claude) | Up to 200 questions | Paid per token | The only paid service |
 | Amazon S3 (optional) | One PUT per article cleanup deletes | Paid per request and per GB stored | Off until `ARCHIVE_S3_BUCKET` is set |
 
-Everything except Claude, and S3 when archiving is on, runs on free tiers. One measured call (Sonnet 5, eight short test articles) cost about $0.005; real usage is tracked by Datadog token gauges, and the 200-a-day cap bounds it.
+Quote requests are capped by a five-minute server-side cache, so traffic volume
+does not change the upstream request count.
+
+Everything except Claude, and S3 when archiving is on, runs on free tiers. One measured call (Sonnet 5, eight short test articles) cost about $0.005, and the 200-a-day cap bounds the total.
 
 ## 🎨 Features Breakdown
 
@@ -397,7 +396,7 @@ Sessions are signed JWT cookies (Auth.js, no auth tables). Each reader's list is
 
 ## 🧪 Testing
 
-- **449 unit tests** across 39 files (Vitest): helpers, hooks, components, pages and every API route. MSW stands in for every external API, so the suite never touches the network.
+- **475 unit tests** across 39 files (Vitest): helpers, hooks, components, pages and every API route. MSW stands in for every external API, so the suite never touches the network.
 - **24 Playwright flows** against a production build and a seeded MongoDB container. CI runs them on desktop Chromium, desktop Firefox and iPhone 15 (WebKit at phone size), which covers all three browser engines and the phone layout; desktop WebKit and Pixel 7 projects remain for local runs. Any request that leaves the origin, or an `/api/ask` call a test has not stubbed, fails the test.
 - **GitHub Actions** runs the type check, lint, unit tests and the Playwright matrix on every pull request, and again on `main`.
 
@@ -446,7 +445,12 @@ Ask was built against a labelled evaluation: a 1,027-article snapshot of product
 
 Every cron run and every question sends metrics to Datadog (runs, failures, per-feed counts, archive outcomes, Ask outcomes and tokens). Eight monitors, kept in `datadog/monitors.json`, alert when a cron job does not run (a run that sends nothing counts as zero), when one fails, when the S3 archive fails, runs only partly or is off in production, when a news feed returns nothing, and when Ask passes its daily cap. `node scripts/datadog-monitors.mjs` creates or updates them by name, with `DD_BEARER_TOKEN` set and an optional `DD_NOTIFY` handle. The "a cron job failed" monitor has already caught a real failure: the price-history job refused by its data provider for all ten symbols. The job now logs the reason per symbol, and later runs recovered.
 
-The Datadog org's Pro trial has since ended, which paused its monitors. The metric code still runs, and alerting now comes from UptimeRobot's free plan polling `GET /api/health/crons` every 5 minutes. Each production cron run records its outcome in the `cronruns` collection, and the endpoint answers 200 only when every job started within the last 25 hours with a status of `ok` or `skipped` and the last cleanup's archive was `ok`; otherwise 503. A job with no recorded run reads "no run recorded yet". The body lists each job's age in hours, status and health, with no article data or error detail. UptimeRobot does not replace the "a news feed returned nothing" and `/api/ask` cap monitors, so those two have no alert today.
+The Datadog org's Pro trial has since ended, which paused its monitors. The metric code still runs, and alerting now comes from UptimeRobot's free plan polling `GET /api/health/crons` every 5 minutes. Each production cron run records its outcome in the `cronruns` collection, and the endpoint answers 200 only when every job started within the last 25 hours with a status of `ok` or `skipped` and the last cleanup's archive was `ok`; otherwise 503. A job with no recorded run reads "no run recorded yet". The body lists each job's age in hours, status and health, with no article data or error detail.
+
+The endpoint also covers the two Datadog monitors that had no other replacement:
+
+- **A news feed returned nothing.** Each ingest run stores, per feed, when it last reported and when it last returned any articles. Ingest is unhealthy when a feed reported in the last 25 hours returned nothing on every one of those runs, the same rule as the Datadog monitor (the maximum item count over 25 hours below 1, per source and category). The ingest entry lists those feeds by source and category in `emptyFeeds`.
+- **Paid questions above the daily cap.** Each production question that passes the rate limit, and so reaches Pinecone or Claude, adds one to an hourly `paid:` bucket in `AskUsage`, kept for 25 hours. The `ask` entry sums the current hour and the 23 before it (a 23 to 24 hour window) and is unhealthy above 200, the Datadog threshold. The limiter caps each UTC day at 200, so busy hours on both sides of midnight can trip it with a healthy limiter, as the Datadog monitor could. The body shows only the count, the limit and the window.
 
 ## 🔍 Smoke test
 

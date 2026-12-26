@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { LIMITS, buckets, incrementUpdate, takeSlot } from "@/lib/rate-limit";
+import { LIMITS, buckets, incrementUpdate, paidBucket, paidKeys, takeSlot } from "@/lib/rate-limit";
 
 const NOW = new Date("2026-09-30T14:25:00Z");
 
@@ -27,6 +27,28 @@ describe("buckets", () => {
 
     it("uses unknown for a missing IP and still resets hourly", () => {
         expect(buckets(null, NOW).ip.key).toBe("ip:unknown:2026-09-30T14");
+    });
+});
+
+describe("paidBucket", () => {
+    it("keys paid questions by UTC hour and keeps each hour for 25 hours", () => {
+        expect(paidBucket(NOW)).toEqual({ key: "paid:2026-09-30T14", expiresAt: new Date("2026-10-01T15:00:00Z") });
+    });
+});
+
+describe("paidKeys", () => {
+    it("lists the current hour and the 23 before it, across UTC midnight", () => {
+        const keys = paidKeys(new Date("2026-10-01T02:59:59Z"));
+        expect(keys).toHaveLength(24);
+        expect(new Set(keys).size).toBe(24);
+        expect(keys[0]).toBe("paid:2026-10-01T02");
+        expect(keys).toContain("paid:2026-09-30T23");
+        expect(keys.at(-1)).toBe("paid:2026-09-30T03");
+        expect(keys).not.toContain("paid:2026-09-30T02");
+    });
+
+    it("starts with the key paidBucket writes", () => {
+        expect(paidKeys(NOW)[0]).toBe(paidBucket(NOW).key);
     });
 });
 

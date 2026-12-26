@@ -25,7 +25,7 @@ afterEach(() => {
 describe("recordRun", () => {
     it("upserts the job's last run with when it started and finished", async () => {
         const before = Date.now();
-        await recordRun("cleanup-old-news", "partial", STARTED, "partial");
+        await recordRun("cleanup-old-news", "partial", STARTED, { archive: "partial" });
         const [filter, update, options] = db.updateOne.mock.calls[0];
         expect(filter).toEqual({ job: "cleanup-old-news" });
         expect(options).toEqual({ upsert: true });
@@ -38,6 +38,39 @@ describe("recordRun", () => {
     it("stores no archive for jobs without one", async () => {
         await recordRun("ingest-news", "ok", STARTED);
         expect((db.updateOne.mock.calls[0][1] as { $set: { archive: unknown } }).$set.archive).toBeNull();
+    });
+
+    it("sets every reported feed and its last items time only when it returned items", async () => {
+        await recordRun("ingest-news", "ok", STARTED, {
+            feeds: [
+                { source: "The New York Times", category: "health", count: 0 },
+                { source: "BBC Sport", category: "sports", count: 69 },
+            ],
+        });
+        const { $set } = db.updateOne.mock.calls[0][1] as { $set: Record<string, unknown> };
+        const feedFields = Object.fromEntries(Object.entries($set).filter(([k]) => k.startsWith("feeds.")));
+        expect(feedFields).toEqual({
+            "feeds.the-new-york-times:health.source": "The New York Times",
+            "feeds.the-new-york-times:health.category": "health",
+            "feeds.the-new-york-times:health.reportedAt": STARTED,
+            "feeds.bbc-sport:sports.source": "BBC Sport",
+            "feeds.bbc-sport:sports.category": "sports",
+            "feeds.bbc-sport:sports.reportedAt": STARTED,
+            "feeds.bbc-sport:sports.itemsAt": STARTED,
+        });
+        expect($set.status).toBe("ok");
+    });
+
+    it("slugs the category so no dot reaches a field name", async () => {
+        await recordRun("ingest-news", "ok", STARTED, { feeds: [{ source: "A.B", category: "x.y", count: 1 }] });
+        const keys = Object.keys((db.updateOne.mock.calls[0][1] as { $set: Record<string, unknown> }).$set);
+        expect(keys).toContain("feeds.a-b:x-y.itemsAt");
+    });
+
+    it("sets no feed fields without feeds", async () => {
+        await recordRun("ingest-news", "skipped", STARTED);
+        const keys = Object.keys((db.updateOne.mock.calls[0][1] as { $set: Record<string, unknown> }).$set);
+        expect(keys.some((k) => k.startsWith("feeds"))).toBe(false);
     });
 
     it.each(["preview", "development", ""])("records nothing when VERCEL_ENV is %j", async (env) => {

@@ -1,0 +1,53 @@
+name: Claude review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+concurrency:
+  group: claude-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          prompt: |
+            REPO: ${{ github.repository }}
+            PR NUMBER: ${{ github.event.pull_request.number }}
+
+            You are reviewing a pull request to a Next.js news site. The PR branch is checked out in the working directory. This is a review only: do not edit files, commit, or run commands that change anything.
+
+            1. Read the diff with `gh pr diff ${{ github.event.pull_request.number }}` and the description with `gh pr view ${{ github.event.pull_request.number }}`.
+            2. Read CLAUDE.md and whichever files the diff touches.
+            3. If the diff or the description names a plan in docs/plans/, read it too. Otherwise, if the diff adds or changes a plan in docs/plans/, use that one.
+
+            Look for:
+            1. Correctness bugs.
+            2. Violations of the project rules in CLAUDE.md, especially: no invented numbers; no em dashes; near-zero comments (one line at most, only where the code can't say it); no secrets or server-only keys reachable from client code; no attribution or co-author lines in commits.
+            3. Test problems: assertions on mocks instead of behavior, MSW handlers that don't match the real API's response shape, real network calls in tests, Playwright timing waits or fragile selectors.
+            4. TypeScript problems: any, unchecked casts, or unhandled null and undefined.
+            5. New behavior without a test.
+            6. Plan drift, when there is a plan: steps in the plan missing from the diff, changes the plan did not call for, and code that does something different from what the plan says.
+            7. Sizing: a change that touches API routes, models/, lib/ data fetching or keys but has no plan in docs/plans/ and no review rounds in docs/reviews/.
+
+            For each finding, post an inline comment on the line with `mcp__github_inline_comment__create_inline_comment` (with `confirmed: true`): the problem in one sentence and a concrete failure scenario (inputs or state leading to a wrong result or crash).
+
+            Then post exactly one top-level comment with `gh pr comment`, headed "Claude review", listing the findings most severe first as a numbered list with file:line. If there are no correctness findings, write exactly: No findings. Then add a final section titled "Simplification (optional)" with at most 3 items (redundant code, duplicated logic, or functions that can be made shorter or clearer without changing behavior), or "none". These items never block an approval.
+
+            Do not report style preferences or restate what the code does. Do not use em dashes. Only post GitHub comments; don't submit review text as messages.
+          claude_args: |
+            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Read,Grep,Glob"

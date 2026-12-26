@@ -26,8 +26,14 @@ State the tier at the start of each task. When unsure, pick the higher one.
 
 ## Build and code review loop
 1. Write each step's test first and confirm it fails, then implement until it passes.
-2. Run `npm test`, `npx tsc --noEmit`, and `npx eslint .`, and fix any failures.
+2. Run `npm test`, `npx tsc --noEmit`, and `npx eslint .`, and fix any failures. The hooks in `.claude/settings.json` already lint each edited file, flag new em dashes, and type check and run the related tests before a turn ends; they do not replace the full runs.
 3. Run `scripts/review.sh --plan docs/plans/<file>` (small fixes have no plan, so they omit `--plan`). Fix every correctness, rule, test, TypeScript, and plan-drift finding, then run it again. Stop at "No findings." or when only nitpicks remain, or after 3 rounds.
 4. For UI changes, run `npm run dev` and open each affected page in the browser. Confirm it renders with real data and the console shows no errors.
 5. Stop and ask when a finding needs the user's decision.
 6. Hand over the change with the final review output verbatim, the findings fixed, the findings skipped with the reason for each, the test results, and what was checked in the browser.
+7. Every pull request also gets the Claude review (`.github/workflows/claude-review.yml`), which applies the same checklist as `scripts/review.sh`, reads the plan the PR names, and posts inline comments plus one "Claude review" summary. Fix or answer each finding before merging; a new push reviews again.
+
+## Hooks
+- `.claude/hooks/protect-secrets.sh` blocks edits to `.env`, `.env.*` (except `.env.example`), `*.pem`, `*.key` and `.vercel/`. Change those by hand.
+- `.claude/hooks/check-file.sh` runs ESLint on each edited source file and flags em dashes on new lines.
+- `.claude/hooks/check-before-stop.sh` runs `npx tsc --noEmit` and `vitest related` on the changed files before Claude finishes, and sends failures back to fix.

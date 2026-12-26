@@ -12,14 +12,17 @@
 
 ## Sizing
 State the tier at the start of each task. When unsure, pick the higher one.
-- Docs, comments, or config only: no plan review and no Cursor review. Run whatever checks apply.
-- Small fix (no new behavior, a few lines): skip plan review. Run tests, checks, and the Cursor review.
-- Feature, or anything touching API routes, `models/`, `lib/` data fetching, or keys: the full flow.
+- Risky areas: money or billing, auth or permissions, deleting data, `models/` schema changes, production infrastructure (Vercel config, cron schedules, CI workflows, keys and env), and paid API or eval spend (`/api/ask`, embeddings, `/api/cron/*` and `/api/admin/*` ingestion).
+- Docs, comments, or config only (not production infrastructure): no plan review and no Cursor review. Run whatever checks apply.
+- Small: one area, roughly under 100 changed lines, none of the risky areas. Examples: copy, a UI fix, a new health or status field, a test. No plan file and no plan review. Where it makes sense, write a test that fails without the change. Run tests and checks, then one Cursor review round of the diff. CI is the gate.
+- Medium: a new feature across a few files, none of the risky areas. No plan file and no plan review: put a short plan (a few lines) in the commit message or PR description. One Cursor review round of the diff.
+- Risky: anything touching a risky area. The full flow: plan file, plan review loop, and build and code review loop.
+- One code reviewer per change, reviewing the diff.
 
 ## Plan review loop
 1. Save the plan to `docs/plans/<YYYY-MM-DD>-<step>.md`. Every plan step names the test that proves it.
 2. Before showing the plan, have the `plan-reviewer` subagent review it. Call the subagent directly; `/plan-review` is for manual use and waits for the user.
-3. Apply the required changes, then re-review. Stop when it approves, or after 3 rounds, showing any unresolved findings.
+3. Apply the required changes. One round is the default: re-review only when the reviewer raises a blocking issue (a "send back" verdict or a correctness bug), up to 3 rounds, then show any unresolved findings.
 4. Stop and ask, without deciding, when a finding needs the user's decision.
 5. Save every round verbatim to `docs/reviews/<YYYY-MM-DD>-<step>-r<round>.md`, where `<step>` matches the plan file and `<round>` starts at 1.
 6. With the final plan, show the final verdict verbatim, the findings applied, and the findings rejected with the reason for each.
@@ -27,11 +30,11 @@ State the tier at the start of each task. When unsure, pick the higher one.
 ## Build and code review loop
 1. Write each step's test first and confirm it fails, then implement until it passes.
 2. Run `npm test`, `npx tsc --noEmit`, and `npx eslint .`, and fix any failures. The hooks in `.claude/settings.json` already lint each edited file, flag new em dashes, and type check and run the related tests before a turn ends; they do not replace the full runs.
-3. Run `scripts/review.sh --plan docs/plans/<file>` (small fixes have no plan, so they omit `--plan`). Fix every correctness, rule, test, TypeScript, and plan-drift finding, then run it again. Stop at "No findings." or when only nitpicks remain, or after 3 rounds.
+3. Run `scripts/review.sh --plan docs/plans/<file>` (Small and Medium changes have no plan file, so they omit `--plan`). Fix every correctness, rule, test, TypeScript, and plan-drift finding. Small and Medium: one round. Risky: run it again, and stop at "No findings." or when only nitpicks remain, or after 3 rounds.
 4. For UI changes, run `npm run dev` and open each affected page in the browser. Confirm it renders with real data and the console shows no errors.
 5. Stop and ask when a finding needs the user's decision.
 6. Hand over the change with the final review output verbatim, the findings fixed, the findings skipped with the reason for each, the test results, and what was checked in the browser.
-7. Every pull request also gets the Claude review (`.github/workflows/claude-review.yml`), which applies the same checklist as `scripts/review.sh`, reads the plan the PR names, and posts inline comments plus one "Claude review" summary. Fix or answer each finding before merging; a new push reviews again.
+7. Every pull request also gets the Claude review (`.github/workflows/claude-review.yml`), which applies the same checklist as `scripts/review.sh`, reads the plan the PR names, and posts inline comments plus one "Claude review" summary. Fix or answer each finding before merging; a new push reviews again. For a Small or Medium change that goes through a pull request, this is its one code review, so skip step 3.
 
 ## Hooks
 - `.claude/hooks/protect-secrets.sh` blocks edits to `.env`, `.env.*` (except `.env.example`), `*.pem`, `*.key` and `.vercel/`. Change those by hand.
